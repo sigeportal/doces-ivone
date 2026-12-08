@@ -1,0 +1,261 @@
+unit UnitProdutos.Controller;
+
+interface
+uses
+  Horse,
+  Horse.Commons,
+  Horse.GBSwagger,
+  Classes,
+  SysUtils,
+  System.Json;
+
+type
+  TProdutosController = class
+    class procedure Router;
+    class procedure Get(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure GetForID(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure Post(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure Put(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure Delete(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+  end;
+
+implementation
+
+{ TProdutosController }
+
+uses
+  UnitConnection.Model.Interfaces,
+  UnitDatabase,
+  UnitFunctions,
+  UnitProdutos.Model,
+  UnitTabela.Helpers, UnitConstants;
+
+class procedure TProdutosController.Delete(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var Produtos: TProdutos;
+  id: Integer;
+begin
+  try
+    id := Req.Params.Items['id'].ToInteger();
+    Produtos := TProdutos.Create(TDatabase.Connection);
+    Produtos.Apagar(id);
+    Res.Send('').Status(THTTPStatus.NoContent);
+  finally
+    Produtos.DisposeOf;
+  end;
+end;
+
+class procedure TProdutosController.Get(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var
+  Produtos: TProdutos;
+  aJson: TJSONArray;
+  Query: iQuery;
+  Filtros: TStringList;
+  ParamName, ParamValue, QueryParams: string;
+  i: Integer;
+  Limite: Integer;
+  Pagina: Integer;
+  Pular: Integer;
+  SQLBase: string;
+  WhereClause: string;
+begin
+  aJson := TJSONArray.Create;
+  Query := TDatabase.Query;
+  Produtos := TProdutos.Create(TDatabase.Connection);
+  Filtros := TStringList.Create;
+  try
+    // Obt�m par�metros de pagina��o (page e limit)
+    Limite := 10; // Valor padr�o
+    Pagina := 1;  // Valor padr�o (primeira p�gina)
+    
+    if Req.Query.ContainsKey('limit') then
+      Limite := Req.Query.Items['limit'].ToInteger();
+    if Req.Query.ContainsKey('page') then
+      Pagina := Req.Query.Items['page'].ToInteger();
+    
+    // Calcula o SKIP baseado na p�gina e limite
+    if Pagina < 1 then
+      Pagina := 1;
+    Pular := (Pagina - 1) * Limite;
+    
+    // Monta SELECT com pagina��o
+    if Limite > 0 then
+      SQLBase := Format('SELECT FIRST %d SKIP %d DISTINCT PRO_CODIGO FROM PRODUTOS', [Limite, Pular])
+    else
+      SQLBase := 'SELECT DISTINCT PRO_CODIGO FROM PRODUTOS';
+
+    // Monta filtros din�micos
+    for QueryParams in Req.Query.Dictionary.Keys do
+    begin
+    	ParamName := QueryParams.ToUpper;
+      ParamValue := Req.Query.Items[ParamName].Replace('''', '');
+
+      // Ignora par�metros de controle
+      if (ParamName = 'LIMIT') or (ParamName = 'PAGE') then
+        Continue;
+
+      // Adiciona filtro com LIKE para texto
+      if not ParamValue.IsEmpty then
+        Filtros.Add(Format('%s LIKE %s', [ParamName, QuotedStr('%' + ParamValue + '%')]));
+    end;
+
+    // Monta SQL final
+    Query.Add(SQLBase);
+    if Filtros.Count > 0 then
+    begin
+      WhereClause := 'WHERE ' + String.Join(' OR ', Filtros.ToStringArray);
+      Query.Add(WhereClause);
+    end;
+    Query.Add('ORDER BY PRO_CODIGO');
+    Query.Open;
+
+    // Monta JSON de retorno
+    Query.Dataset.First;
+    while not Query.Dataset.Eof do
+    begin
+      Produtos.BuscaDadosTabela(Query.Dataset.FieldByName('PRO_CODIGO').AsInteger);
+      aJson.Add(TJSONObject.ParseJSONValue(Produtos.ToJson) as TJSONObject);
+      Query.Dataset.Next;
+    end;
+
+    Res.Send<TJSONArray>(aJson);
+  finally
+    Filtros.Free;
+    Produtos.DisposeOf;
+  end;
+end;
+
+class procedure TProdutosController.GetForID(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var Produtos: TProdutos;
+    aJson: TJSONArray;
+    id: Integer;
+begin
+  aJson := TJSONArray.Create;
+  id := Req.Params.Items['id'].ToInteger();
+  try
+    Produtos := TProdutos.Create(TDatabase.Connection);
+    Produtos.CriaTabela;
+    Produtos.BuscaDadosTabela(id);
+    Res.Send<TJSONObject>(Produtos.ToJsonObject);
+  finally
+    Produtos.DisposeOf;
+  end;
+end;
+
+class procedure TProdutosController.Post(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var Produtos: TProdutos;
+begin
+  try
+    Produtos := TProdutos.Create(TDatabase.Connection).fromJson<TProdutos>(Req.Body);
+    Produtos.CriaTabela;
+    if Produtos.Codigo = 0 then
+        Produtos.Codigo := GeraCodigo('PRODUTOS', 'PRO_CODIGO');
+    Produtos.SalvaNoBanco(1);
+    Res.Send<TJSONObject>(Produtos.ToJsonObject);
+  finally
+    Produtos.DisposeOf;
+  end;
+end;
+
+class procedure TProdutosController.Put(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var Produtos: TProdutos;
+begin
+  try
+    Produtos := TProdutos.Create(TDatabase.Connection).fromJson<TProdutos>(Req.Body);
+    Produtos.CriaTabela;
+    Produtos.SalvaNoBanco(1);
+    Res.Send<TJSONObject>(Produtos.ToJsonObject);
+  finally
+    Produtos.DisposeOf;
+  end;
+end;
+
+class procedure TProdutosController.Router;
+begin
+  THorse.Group
+        .Prefix('/v1')
+        .Route('/produtos')
+          .Get(Get)
+          .Post(Post)
+          .Put(Put)
+        .&End
+        .Group
+        .Prefix('/v1')
+        .Route('/produtos/:id')
+          .Get(GetForID)
+          .Delete(Delete)
+        .&End
+end;
+
+initialization
+    Swagger
+	.BasePath('v1')
+    .Path('produtos')
+      .Tag('Produto')
+      .GET('Lista Todos(as)', 'Lista todos(as) os(as) Produtos')
+        .AddResponse(200, 'Opera��o bem Sucedida')
+          .Schema(TProdutos)
+          .IsArray(True)
+        .&End
+        .AddResponse(400).&End
+        .AddResponse(500).&End
+      .&End
+      .POST('Criar Produto', 'Cria um(a) novo(a) Produto')
+        .AddParamBody('Dados do(a) Produto', 'Produto')
+          .Required(True)
+          .Schema(TProdutos)
+        .&End
+        .AddResponse(201, 'Created')
+          .Schema(TProdutos)
+        .&End
+        .AddResponse(400, 'BadRequest')
+          .Schema(TAPIError)
+        .&End
+        .AddResponse(500).&End
+      .&End
+      .PUT('Atualiza Produto', 'Atualiza os dados de um(a) Produto')
+        .AddParamBody('Dados do(a) Produto', 'Produto')
+          .Required(True)
+          .Schema(TProdutos)
+        .&End
+        .AddResponse(200, 'Ok')
+          .Schema(TProdutos)
+        .&End
+        .AddResponse(400, 'BadRequest')
+          .Schema(TAPIError)
+        .&End
+        .AddResponse(500).&End
+      .&End
+    .&End
+  .&End
+  .BasePath('v1')
+    .Path('produtos/{id}')
+      .Tag('Produto')
+      .GET('Obtem um(a) Produto')
+        .AddParamPath('id', 'Id do(a) Produto para buscar')
+          .Required(True)
+          .Schema(SWAG_INTEGER)
+        .&End
+        .AddResponse(200, 'Opera��o bem Sucedida')
+          .Schema(TProdutos)
+        .&End
+        .AddResponse(404, 'Produto n�o encontrado(a)').&End
+        .AddResponse(400, 'BadRequest')
+          .Schema(TAPIError)
+        .&End
+        .AddResponse(500).&End
+      .&End
+      .DELETE('Apagar um(a) Produto')
+        .AddParamPath('id', 'id do(a) Produto para deletar')
+          .Required(True)
+          .Schema(SWAG_INTEGER)
+        .&End
+        .AddResponse(404, 'Produto n�o encontrado(a)').&End
+        .AddResponse(400, 'BadRequest')
+          .Schema(TAPIError)
+        .&End
+        .AddResponse(500).&End
+      .&End
+    .&End
+  .&End
+
+end.

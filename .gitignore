@@ -1,0 +1,13 @@
+# Dados locais e banco de dados
+Dados/
+Dados/ZERADO/
+
+# Credenciais e variaveis de ambiente
+*-firebase-adminsdk-*.json
+.env
+.env.*
+!.env.example
+
+# Configuracoes locais de agentes/skills
+.agents/
+skills-lock.json

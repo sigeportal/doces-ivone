@@ -1,0 +1,82 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* TEMA LIGHT (Inspirado na Logo 2 - Verde Sage / Oliva & Confeitaria Clean) */
+  :root {
+    --background: 96 20% 97%;        /* #F8FAF7 */
+    --foreground: 109 12% 18%;       /* #2A3328 */
+    --card: 0 0% 100%;               /* #FFFFFF */
+    --card-foreground: 109 12% 18%;  /* #2A3328 */
+    --popover: 0 0% 100%;
+    --popover-foreground: 109 12% 18%;
+    --primary: 101 7% 43%;           /* #6B7666 Verde Sage Logo 2 */
+    --primary-foreground: 0 0% 100%; /* #FFFFFF */
+    --secondary: 96 16% 93%;         /* #EBF0EA */
+    --secondary-foreground: 105 10% 32%; /* #4F5A4A */
+    --muted: 100 14% 96%;            /* #F4F6F3 */
+    --muted-foreground: 108 7% 41%;  /* #647061 */
+    --accent: 96 16% 93%;            /* #EBF0EA */
+    --accent-foreground: 105 10% 32%;/* #4F5A4A */
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 107 11% 86%;           /* #D8DFD6 */
+    --input: 107 11% 86%;
+    --ring: 101 7% 43%;
+    --radius: 1rem;
+  }
+
+  /* TEMA DARK (Inspirado na Logo 1 - Cacau Nobre, Chocolate & Dourado Champagne) */
+  .dark {
+    --background: 357 53% 7%;        /* #1A0809 Fundo Cacau Profundo */
+    --foreground: 32 45% 93%;        /* #F5EDE4 Creme Champagne */
+    --card: 355 47% 14%;             /* #351316 Card Trufa/Cacau */
+    --card-foreground: 32 45% 93%;   /* #F5EDE4 */
+    --popover: 355 47% 14%;
+    --popover-foreground: 32 45% 93%;
+    --primary: 46 65% 52%;           /* #D4AF37 Dourado Champagne */
+    --primary-foreground: 355 52% 10%; /* #260C0E Chocolate Escuro */
+    --secondary: 355 52% 10%;        /* #260C0E */
+    --secondary-foreground: 32 45% 93%;
+    --muted: 353 45% 11%;            /* #290F12 */
+    --muted-foreground: 31 20% 72%;  /* #C5B7A8 */
+    --accent: 353 45% 18%;
+    --accent-foreground: 46 65% 52%;
+    --destructive: 0 62.8% 38%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 353 45% 20%;           /* #4A1C21 */
+    --input: 353 45% 20%;
+    --ring: 46 65% 52%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    scroll-behavior: smooth;
+    overflow-x: hidden;
+    max-width: 100vw;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased transition-colors duration-300;
+    overflow-x: hidden;
+    max-width: 100vw;
+    position: relative;
+  }
+}
+
+@layer utilities {
+  .font-serif-title {
+    font-family: 'Playfair Display', Georgia, serif;
+  }
+  .hide-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .hide-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
