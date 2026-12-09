@@ -6,6 +6,15 @@ on:
       - main
     paths:
       - 'Frontend/**'
+      - '.github/workflows/frontend-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-frontend-live
+  cancel-in-progress: false
 
 jobs:
   build-and-deploy:
@@ -16,7 +25,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: 'npm'
@@ -40,9 +49,7 @@ jobs:
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: '${{ secrets.GITHUB_TOKEN }}'
-          firebaseServiceAccount: '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}'
-          projectId: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          firebaseServiceAccount: '${{ secrets.FIREBASE_SERVICE_ACCOUNT_DOCES_IVONE }}'
+          projectId: doces-ivone
           entryPoint: ./Frontend
           channelId: live
-        env:
-          FIREBASE_CLI_EXPERIMENTS: webframeworks
