@@ -1,6 +1,11 @@
 # Dados locais e banco de dados
 Dados/
 Dados/ZERADO/
+DADOS/
+*.fdb
+*.FDB
+*.fbk
+*.FBK
 
 # Credenciais e variaveis de ambiente
 *-firebase-adminsdk-*.json

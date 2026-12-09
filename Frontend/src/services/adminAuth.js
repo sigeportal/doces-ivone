@@ -60,6 +60,33 @@ export const AdminAuthService = {
 
   isAuthenticated() {
     const token = this.getToken();
-    return Boolean(token);
+    if (!token || typeof token !== 'string') return false;
+
+    const parts = token.split('.');
+    if (parts.length !== 3) {
+      this.logout();
+      return false;
+    }
+
+    try {
+      const base64Url = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = base64Url.padEnd(base64Url.length + ((4 - (base64Url.length % 4)) % 4), '=');
+      const payload = JSON.parse(atob(padded));
+
+      if (!payload || typeof payload !== 'object') {
+        this.logout();
+        return false;
+      }
+
+      if (typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()) {
+        this.logout();
+        return false;
+      }
+
+      return true;
+    } catch {
+      this.logout();
+      return false;
+    }
   },
 };

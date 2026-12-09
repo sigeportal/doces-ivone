@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { toast } from "sonner";
 import { AuthService } from "@/components/api/services";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -48,9 +49,11 @@ export default function Perfil() {
       }
       setDeferredPrompt(null);
     } else {
-      alert(
-        "Para instalar no seu celular:\n\n• No Android/Chrome: Toque nos três pontinhos no topo e selecione 'Instalar aplicativo' ou 'Adicionar à tela inicial'.\n• No iPhone/Safari: Toque no ícone de Compartilhar (quadrado com seta para cima) e escolha 'Adicionar à Tela de Início'."
-      );
+      toast.info("Como instalar no seu celular", {
+        description:
+          "Android/Chrome: menu (⋮) → 'Instalar aplicativo'. iPhone/Safari: Compartilhar → 'Adicionar à Tela de Início'.",
+        duration: 8000,
+      });
     }
   };
 
@@ -82,10 +85,10 @@ export default function Perfil() {
         phone: userData.phone,
         address: userData.address,
       });
-      alert("Dados atualizados com sucesso!");
+      toast.success("Dados atualizados com sucesso!");
       await loadUserData();
     } catch (error) {
-      alert("Erro ao salvar dados. Tente novamente.");
+      toast.error("Erro ao salvar dados. Tente novamente.");
     }
     setSaving(false);
   };

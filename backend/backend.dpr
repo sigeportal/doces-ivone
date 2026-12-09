@@ -18,7 +18,7 @@ uses
   UnitConstants in '..\..\FormsComuns\Classes\ServidoresUtils\Utils\UnitConstants.pas',
   UnitLogin.Controller in '..\..\FormsComuns\Classes\ServidoresUtils\Utils\UnitLogin.Controller.pas',
   UnitFunctions in '..\..\FormsComuns\Classes\ServidoresUtils\Utils\UnitFunctions.pas',
-  UnitFuncoesComuns.Controller in '..\..\FormsComuns\Classes\ServidoresUtils\Utils\UnitFuncoesComuns.Controller.pas',
+  UnitFuncoesComuns.Controller in 'Modulos\Utils\UnitFuncoesComuns.Controller.pas',
   UnitFuncoesComuns in '..\..\FormsComuns\Classes\ServidoresUtils\Utils\UnitFuncoesComuns.pas',
   UnitCategorias.Model in 'Modulos\Categorias\UnitCategorias.Model.pas',
   UnitCategorias.Controller in 'Modulos\Categorias\UnitCategorias.Controller.pas',
@@ -39,12 +39,16 @@ uses
   UnitHorarioFuncionamento.Controller in 'Modulos\Funcionamento\UnitHorarioFuncionamento.Controller.pas',
   UnitSubProdutos.Model in 'Modulos\SubProdutos\UnitSubProdutos.Model.pas',
   UnitSubProdutos.Controller in 'Modulos\SubProdutos\UnitSubProdutos.Controller.pas',
-  UnitPedEstAdicionais.Model in 'Modulos\PedEstAdicionais\UnitPedEstAdicionais.Model.pas';
+  UnitPedEstAdicionais.Model in 'Modulos\PedEstAdicionais\UnitPedEstAdicionais.Model.pas',
+  UnitPdvSchema.Service in 'Modulos\Mesas\UnitPdvSchema.Service.pas',
+  Mesas.Controller in 'Modulos\Mesas\Mesas.Controller.pas';
 
 var
   LLogFileConfig: THorseLoggerConsoleConfig;
 begin
+  {$IFDEF DEBUG}
   ReportMemoryLeaksOnShutdown := True;
+  {$ENDIF}
   LLogFileConfig := THorseLoggerConsoleConfig.New
                            .SetLogFormat('${request_clientip} [${time}] ${response_status}');
   try
@@ -74,6 +78,13 @@ begin
         .&End;
 
       //Controllers
+      try
+        TPdvSchemaService.GarantirEstrutura;
+      except
+        on E: Exception do
+          Writeln('Aviso DDL PDV: ', E.Message);
+      end;
+
       TLoginController.Router;
       TCategoriasController.Router;
       TProdutosController.Router;
@@ -85,6 +96,7 @@ begin
       TEntregadorController.Router;
       TAdicionaisController.Router;
       THorarioFuncionamentoController.Router;
+      TMesasController.Router;
 
 
       //start server
