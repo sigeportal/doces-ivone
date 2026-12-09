@@ -35,6 +35,11 @@ type
     FCpf_cnpj: string;
     FEstado: string;
     FVlr_pago: double;
+    FMesa: integer;
+    FOrigem: string;
+    FStatus_ficha: string;
+    FDesconto: double;
+    FPago: string;
     FItens: TArray<TPedEst>;
   public
     { public declarations }
@@ -68,7 +73,32 @@ type
     property Estado: string read FEstado write FEstado;
     [TCampo('PED_VLR_PAGO', 'NUMERIC(9,2)')]
     property Vlr_pago: double read FVlr_pago write FVlr_pago;
+    [TCampo('PED_MESA', 'INTEGER')]
+    property Mesa: integer read FMesa write FMesa;
+    [TCampo('PED_ORIGEM', 'VARCHAR(20)')]
+    property Origem: string read FOrigem write FOrigem;
+    [TCampo('PED_STATUS_FICHA', 'CHAR(1)')]
+    property Status_ficha: string read FStatus_ficha write FStatus_ficha;
+    [TCampo('PED_DESCONTO', 'NUMERIC(9,2)')]
+    property Desconto: double read FDesconto write FDesconto;
+    [TCampo('PED_PAGO', 'CHAR(1)')]
+    property Pago: string read FPago write FPago;
     property Itens: TArray<TPedEst> read FItens write FItens;    
+  end;
+
+  TPedPagamentoDTO = class
+  private
+    FCodigo: integer;
+    FPed: integer;
+    FTipo_pgm: integer;
+    FValor: double;
+    FTroco: double;
+  public
+    property Codigo: integer read FCodigo write FCodigo;
+    property Ped: integer read FPed write FPed;
+    property Tipo_pgm: integer read FTipo_pgm write FTipo_pgm;
+    property Valor: double read FValor write FValor;
+    property Troco: double read FTroco write FTroco;
   end;
 
   TPedidosResponse = class
@@ -93,7 +123,13 @@ type
     FCpf_cnpj: string;
     FEstado: string;
     FVlr_pago: double;
+    FMesa: integer;
+    FOrigem: string;
+    FStatus_ficha: string;
+    FDesconto: double;
+    FPago: string;
     FItens: TArray<TPedEstResponse>;
+    FPagamentos: TArray<TPedPagamentoDTO>;
   public
     { public declarations }
     property Codigo: integer read FCodigo write FCodigo;
@@ -111,7 +147,13 @@ type
     property Cpf_cnpj: string read FCpf_cnpj write FCpf_cnpj;
     property Estado: string read FEstado write FEstado;
     property Vlr_pago: double read FVlr_pago write FVlr_pago;
+    property Mesa: integer read FMesa write FMesa;
+    property Origem: string read FOrigem write FOrigem;
+    property Status_ficha: string read FStatus_ficha write FStatus_ficha;
+    property Desconto: double read FDesconto write FDesconto;
+    property Pago: string read FPago write FPago;
     property Itens: TArray<TPedEstResponse> read FItens write FItens;
+    property Pagamentos: TArray<TPedPagamentoDTO> read FPagamentos write FPagamentos;
     class function FromJsonString(JsonString: string): TPedidosResponse;
     function ToJsonObject: TJsonObject;
   end;

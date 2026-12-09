@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { toast } from "sonner";
 import { OrderService, AuthService, ProductService, getStoredUserSession, transformOrderToAPI, transformAPIProduct } from "@/components/api/services";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -100,7 +101,7 @@ export default function Carrinho() {
         },
         (error) => {
           if (error.code === error.PERMISSION_DENIED) {
-            alert("Por favor, permita o acesso à sua localização para usar este recurso.");
+            toast.warning("Por favor, permita o acesso à sua localização para usar este recurso.");
           }
         }
       );
@@ -243,7 +244,7 @@ export default function Carrinho() {
     }
 
     if (cart.length === 0) {
-      alert("Adicione produtos à sacola");
+      toast.warning("Adicione produtos à sacola.");
       return;
     }
 
@@ -280,14 +281,14 @@ export default function Carrinho() {
       if (unavailableItems.length > 0) {
         const itemNames = unavailableItems.map((item) => item.name).join(", ");
         setLoading(false);
-        alert(
-          `Os seguintes itens não estão mais disponíveis: ${itemNames}. Por favor, remova-os da sacola para continuar.`
+        toast.warning(
+          `Os seguintes itens não estão mais disponíveis: ${itemNames}. Remova-os da sacola para continuar.`
         );
         return;
       }
     } catch (error) {
       setLoading(false);
-      alert("Erro ao verificar disponibilidade dos produtos. Por favor, tente novamente.");
+      toast.error("Erro ao verificar disponibilidade dos produtos. Por favor, tente novamente.");
       return;
     }
 
@@ -334,7 +335,7 @@ export default function Carrinho() {
       setShowSuccessModal(true);
     } catch (error) {
       const errorMessage = error.message || "Erro ao processar pedido. Tente novamente.";
-      alert(errorMessage);
+      toast.error(errorMessage);
     }
     setLoading(false);
   };

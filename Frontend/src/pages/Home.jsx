@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { motion } from "framer-motion";
@@ -78,7 +79,7 @@ export default function Home() {
             if ("Notification" in window && "serviceWorker" in navigator) {
               requestPermission();
             } else {
-              alert("Notificações não são suportadas neste navegador.");
+              toast.info("Notificações não são suportadas neste navegador.");
             }
           }}
           onDismiss={() => {}}

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { toast } from "sonner";
 import { OrderService, AuthService, transformAPIOrder } from "@/components/api/services";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -130,7 +131,7 @@ export default function Pedidos() {
             if ("Notification" in window && "serviceWorker" in navigator) {
               requestPermission();
             } else {
-              alert("Notificações não são suportadas neste navegador.");
+              toast.info("Notificações não são suportadas neste navegador.");
             }
           }}
           onDismiss={() => {}}

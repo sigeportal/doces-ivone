@@ -6,6 +6,7 @@ import Perfil from "./Perfil";
 import GoogleLogin from "./GoogleLogin";
 
 import AdminLogin from "./admin/AdminLogin.jsx";
+import AdminPdv from "./admin/AdminPdv.jsx";
 import AdminPedidos from "./admin/AdminPedidos.jsx";
 import AdminHistorico from "./admin/AdminHistorico.jsx";
 import AdminCardapio from "./admin/AdminCardapio.jsx";
@@ -13,7 +14,6 @@ import AdminConfiguracoes from "./admin/AdminConfiguracoes.jsx";
 import AdminProtectedRoute from "@/components/admin/AdminProtectedRoute";
 
 import { BrowserRouter as Router, Route, Routes, useLocation, Navigate } from 'react-router-dom';
-import ProtectedRoute from "@/components/auth/ProtectedRoute";
 
 const PAGES = {
     Menu: Menu,
@@ -51,6 +51,12 @@ function PagesContent() {
                 <Route path="/admin" element={
                     <AdminProtectedRoute>
                         <AdminPedidos />
+                    </AdminProtectedRoute>
+                } />
+
+                <Route path="/admin/pdv" element={
+                    <AdminProtectedRoute>
+                        <AdminPdv />
                     </AdminProtectedRoute>
                 } />
 
