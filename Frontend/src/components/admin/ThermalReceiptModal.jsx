@@ -10,7 +10,7 @@ import {
   ORIGEM_PEDIDO,
 } from '@/services/adminOrders';
 import { formatPhoneDisplay } from '@/utils/formatters';
-import logo2 from '@/assets/logo_2.jpg';
+import logoInverso from '@/assets/logo_inverso.jpeg';
 
 export default function ThermalReceiptModal({
   pedido,
@@ -183,8 +183,8 @@ export default function ThermalReceiptModal({
               <>
                 {/* Cabeçalho Cupom / Conferência */}
                 <div className="text-center border-b-2 border-dashed border-black pb-3 mb-2 text-black">
-                  <div className="w-16 h-16 mx-auto mb-1.5 flex items-center justify-center">
-                    <img src={logo2} alt="Doces Ivone" className="w-full h-full object-contain" />
+                  <div className="w-28 h-16 mx-auto mb-2 rounded-xl overflow-hidden bg-black flex items-center justify-center px-1.5">
+                    <img src={logoInverso} alt="Doces Ivone" className="w-full h-full object-cover object-center" />
                   </div>
                   <h1 className="text-base font-black uppercase tracking-wider text-black">DOCES IVONE</h1>
                   <p className="text-xs font-black uppercase text-black">
