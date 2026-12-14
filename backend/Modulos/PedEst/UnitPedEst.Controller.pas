@@ -1,4 +1,4 @@
-unit UnitPedEst.Controller;
+ï»¿unit UnitPedEst.Controller;
 
 interface
 uses
@@ -28,7 +28,7 @@ uses
   UnitDatabase,
   UnitFunctions,
   UnitPedEst.Model,
-  UnitTabela.Helpers, UnitConstants;
+  UnitTabela.Helpers, UnitConstants, UnitPdvSchema.Service;
 
 class procedure TPedEstController.Delete(Req: THorseRequest; Res: THorseResponse; Next: TProc);
 var PedEst: TPedEst;
@@ -49,22 +49,20 @@ var
   PedEst: TPedEst;
   aJson: TJSONArray;
   Query: iQuery;
-  Filtros: TStringList;
+  Filtros, ValoresFiltro: TStringList;
   ParamName, ParamValue, QueryParams: string;
-  i: Integer;
-  Total: Integer;
-  SQLBase: string;
-  WhereClause: string;
+  Idx, Total: Integer;
+  SQLBase, WhereClause: string;
 begin
   aJson := TJSONArray.Create;
   Query := TDatabase.Query;
   PedEst := TPedEst.Create(TDatabase.Connection);
   Filtros := TStringList.Create;
+  ValoresFiltro := TStringList.Create;
   try
-    // Monta SELECT com ou sem limite
     if Req.Query.ContainsKey('total') then
     begin
-      Total := Req.Query.Items['total'].ToInteger();
+      Total := StrToIntDef(Req.Query.Items['total'], 0);
       if Total > 0 then
         SQLBase := Format('SELECT FIRST %d DISTINCT PE_CODIGO FROM PED_EST', [Total])
       else
@@ -73,22 +71,22 @@ begin
     else
       SQLBase := 'SELECT DISTINCT PE_CODIGO FROM PED_EST';
 
-    // Monta filtros dinâmicos
     for QueryParams in Req.Query.Dictionary.Keys do
     begin
-    	ParamName := QueryParams.ToUpper;
-      ParamValue := Req.Query.Items[ParamName].Replace('''', '');
-
-      // Ignora parâmetros de controle como "total"
+      ParamName := Trim(QueryParams).ToUpper;
+      ParamValue := Trim(Req.Query.Items[QueryParams]);
       if ParamName = 'TOTAL' then
         Continue;
-
-      // Adiciona filtro com LIKE para texto
+      if not TPdvSchemaService.IsAllowedColumn(ParamName, ['PE_CODIGO', 'PE_QUANTIDADE', 'PE_PRO', 'PE_VALOR', 'PE_NOME', 'PE_PED', 'PE_EMBALAGEM', 'PE_GRA', 'PE_ESTADO', 'PE_OBS']) then
+        Continue;
       if not ParamValue.IsEmpty then
-        Filtros.Add(Format('%s LIKE %s', [ParamName, QuotedStr('%' + ParamValue + '%')]));
+      begin
+        Idx := ValoresFiltro.Count;
+        ValoresFiltro.Add('%' + ParamValue + '%');
+        Filtros.Add(Format('%s LIKE :FLT_%d', [ParamName, Idx]));
+      end;
     end;
 
-    // Monta SQL final
     Query.Add(SQLBase);
     if Filtros.Count > 0 then
     begin
@@ -96,9 +94,10 @@ begin
       Query.Add(WhereClause);
     end;
     Query.Add('ORDER BY PE_CODIGO');
+    for Idx := 0 to ValoresFiltro.Count - 1 do
+      Query.AddParam('FLT_' + IntToStr(Idx), ValoresFiltro[Idx]);
     Query.Open;
 
-    // Monta JSON de retorno
     Query.Dataset.First;
     while not Query.Dataset.Eof do
     begin
@@ -109,6 +108,7 @@ begin
 
     Res.Send<TJSONArray>(aJson);
   finally
+    ValoresFiltro.Free;
     Filtros.Free;
     PedEst.DisposeOf;
   end;
@@ -182,7 +182,7 @@ initialization
     .Path('pedEst')
       .Tag('PedEst')
       .GET('Lista Todos(as)', 'Lista todos(as) os(as) PedEsts')
-        .AddResponse(200, 'Operação bem Sucedida')
+        .AddResponse(200, 'Operaï¿½ï¿½o bem Sucedida')
           .Schema(TPedEst)
           .IsArray(True)
         .&End
@@ -225,10 +225,10 @@ initialization
           .Required(True)
           .Schema(SWAG_INTEGER)
         .&End
-        .AddResponse(200, 'Operação bem Sucedida')
+        .AddResponse(200, 'Operaï¿½ï¿½o bem Sucedida')
           .Schema(TPedEst)
         .&End
-        .AddResponse(404, 'PedEst não encontrado(a)').&End
+        .AddResponse(404, 'PedEst nï¿½o encontrado(a)').&End
         .AddResponse(400, 'BadRequest')
           .Schema(TAPIError)
         .&End
@@ -239,7 +239,7 @@ initialization
           .Required(True)
           .Schema(SWAG_INTEGER)
         .&End
-        .AddResponse(404, 'PedEst não encontrado(a)').&End
+        .AddResponse(404, 'PedEst nï¿½o encontrado(a)').&End
         .AddResponse(400, 'BadRequest')
           .Schema(TAPIError)
         .&End

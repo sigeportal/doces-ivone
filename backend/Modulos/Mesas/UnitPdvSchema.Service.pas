@@ -17,6 +17,7 @@ type
     class procedure ExecDDL(const ASQL: string);
   public
     class procedure GarantirEstrutura;
+    class function IsAllowedColumn(const AColumn: string; const AAllowed: array of string): Boolean;
     class function ParseIsoDate(const AValue: string; out ADate: TDateTime): Boolean;
     class function DateToIsoStr(const ADate: TDateTime): string;
     class function TimeToStrSafe(const ATime: TDateTime): string;
@@ -143,6 +144,21 @@ begin
   end;
 
   FVerificado := True;
+end;
+
+class function TPdvSchemaService.IsAllowedColumn(const AColumn: string; const AAllowed: array of string): Boolean;
+var
+  S, CleanCol: string;
+begin
+  Result := False;
+  CleanCol := Trim(AColumn);
+  if CleanCol.IsEmpty then
+    Exit;
+  for S in AAllowed do
+  begin
+    if SameText(CleanCol, S) then
+      Exit(True);
+  end;
 end;
 
 class function TPdvSchemaService.ParseIsoDate(const AValue: string; out ADate: TDateTime): Boolean;

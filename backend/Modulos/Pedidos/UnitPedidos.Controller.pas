@@ -204,10 +204,13 @@ var
   IncluirAbertos: Boolean;
   OrigemFiltro, OrigemVal, PagoVal: string;
   VlrPagoVal: Double;
+  ValoresFiltro: TStringList;
+  Idx: Integer;
 begin
   TPdvSchemaService.GarantirEstrutura;
   Query := TDatabase.Query;
   Filtros := TStringList.Create;
+  ValoresFiltro := TStringList.Create;
   SQL := TStringBuilder.Create;
   aJson := TJSONArray.Create;
   PedEstAdicionais := TPedEstAdicionais.Create(TDatabase.Connection);
@@ -244,8 +247,8 @@ begin
 
     for QueryParams in Req.Query.Dictionary.Keys do
     begin
-      ParamName := QueryParams.ToUpper;
-      ParamValue := Req.Query.Items[QueryParams].Replace('''', '');
+      ParamName := Trim(QueryParams).ToUpper;
+      ParamValue := Trim(Req.Query.Items[QueryParams]);
 
       if (ParamName = 'LIMIT') or (ParamName = 'PAGE') then
         Continue;
@@ -289,8 +292,21 @@ begin
         Continue;
       end;
 
+      if not TPdvSchemaService.IsAllowedColumn(
+        ParamName,
+        ['PED_CODIGO', 'PED_DATA', 'PED_CLI', 'PED_VALOR', 'PED_OBS', 'PED_TROCO',
+         'PED_TAXA_ENTREGA', 'PED_CLI_NOME', 'PED_END_ENTREGA', 'PED_TIPO_PGM',
+         'PED_ESTADO', 'PED_VLR_PAGO', 'PED_CPF_CNPJ', 'PED_MESA', 'PED_ORIGEM',
+         'PED_STATUS_FICHA', 'PED_DESCONTO', 'PED_PAGO']
+      ) then
+        Continue;
+
       if not ParamValue.IsEmpty then
-        Filtros.Add(Format('P.%s LIKE %s', [ParamName, QuotedStr('%' + ParamValue + '%')]));
+      begin
+        Idx := ValoresFiltro.Count;
+        ValoresFiltro.Add('%' + ParamValue + '%');
+        Filtros.Add(Format('P.%s LIKE :FLT_%d', [ParamName, Idx]));
+      end;
     end;
 
     if not IncluirAbertos then
@@ -309,6 +325,8 @@ begin
       Query.AddParam('DATA_FIM', DataFim);
     if (not OrigemFiltro.IsEmpty) and (OrigemFiltro <> 'SITE') then
       Query.AddParam('ORIGEM', OrigemFiltro);
+    for Idx := 0 to ValoresFiltro.Count - 1 do
+      Query.AddParam('FLT_' + IntToStr(Idx), ValoresFiltro[Idx]);
 
     Query.Open;
 
@@ -414,6 +432,7 @@ begin
 
     Res.Send<TJSONArray>(aJson);
   finally
+    ValoresFiltro.Free;
     Filtros.Free;
     SQL.Free;
     PedEstAdicionais.DisposeOf;

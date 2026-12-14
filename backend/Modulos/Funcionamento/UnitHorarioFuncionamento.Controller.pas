@@ -1,4 +1,4 @@
-unit UnitHorarioFuncionamento.Controller;
+ï»¿unit UnitHorarioFuncionamento.Controller;
 
 interface
 uses
@@ -29,7 +29,7 @@ uses
   UnitFunctions,
   UnitHorarioFuncionamento.Model,
   UnitConstants,
-  UnitTabela.Helpers;
+  UnitTabela.Helpers, UnitPdvSchema.Service;
 
 class procedure THorarioFuncionamentoController.Delete(Req: THorseRequest; Res: THorseResponse);
 var HorarioFuncionamento: THorarioFuncionamento;
@@ -50,23 +50,21 @@ var
   HorarioFuncionamento: THorarioFuncionamento;
   aJson: TJSONArray;
   Query: iQuery;
-  Filtros: TStringList;
+  Filtros, ValoresFiltro: TStringList;
   ParamName, ParamValue, QueryParams: string;
-  i: Integer;
-  Total: Integer;
-  SQLBase: string;
-  WhereClause: string;
+  Idx, Total: Integer;
+  SQLBase, WhereClause: string;
 begin
   aJson := TJSONArray.Create;
   Query := TDatabase.Query;
   HorarioFuncionamento := THorarioFuncionamento.Create(TDatabase.Connection);
   HorarioFuncionamento.CriaTabela;
   Filtros := TStringList.Create;
+  ValoresFiltro := TStringList.Create;
   try
-    // Monta SELECT com ou sem limite
     if Req.Query.ContainsKey('total') then
     begin
-      Total := Req.Query.Items['total'].ToInteger();
+      Total := StrToIntDef(Req.Query.Items['total'], 0);
       if Total > 0 then
         SQLBase := Format('SELECT FIRST %d DISTINCT HOF_CODIGO FROM HORARIO_FUNCIONAMENTO', [Total])
       else
@@ -75,22 +73,22 @@ begin
     else
       SQLBase := 'SELECT DISTINCT HOF_CODIGO FROM HORARIO_FUNCIONAMENTO';
 
-    // Monta filtros dinâmicos
     for QueryParams in Req.Query.Dictionary.Keys do
     begin
-    	ParamName := QueryParams.ToUpper;
-      ParamValue := Req.Query.Items[ParamName].Replace('''', '');
-
-      // Ignora parâmetros de controle como "total"
+      ParamName := Trim(QueryParams).ToUpper;
+      ParamValue := Trim(Req.Query.Items[QueryParams]);
       if ParamName = 'TOTAL' then
         Continue;
-
-      // Adiciona filtro com LIKE para texto
+      if not TPdvSchemaService.IsAllowedColumn(ParamName, ['HOF_CODIGO', 'HOF_DIA', 'HOF_INICIO', 'HOF_FIM', 'HOF_FUNCIONA']) then
+        Continue;
       if not ParamValue.IsEmpty then
-        Filtros.Add(Format('%s LIKE %s', [ParamName, QuotedStr('%' + ParamValue + '%')]));
+      begin
+        Idx := ValoresFiltro.Count;
+        ValoresFiltro.Add('%' + ParamValue + '%');
+        Filtros.Add(Format('%s LIKE :FLT_%d', [ParamName, Idx]));
+      end;
     end;
 
-    // Monta SQL final
     Query.Add(SQLBase);
     if Filtros.Count > 0 then
     begin
@@ -98,9 +96,10 @@ begin
       Query.Add(WhereClause);
     end;
     Query.Add('ORDER BY HOF_CODIGO');
+    for Idx := 0 to ValoresFiltro.Count - 1 do
+      Query.AddParam('FLT_' + IntToStr(Idx), ValoresFiltro[Idx]);
     Query.Open;
 
-    // Monta JSON de retorno
     Query.Dataset.First;
     while not Query.Dataset.Eof do
     begin
@@ -111,6 +110,7 @@ begin
 
     Res.Send<TJSONArray>(aJson);
   finally
+    ValoresFiltro.Free;
     Filtros.Free;
     HorarioFuncionamento.DisposeOf;
   end;
@@ -188,7 +188,7 @@ initialization
     .Path('horarioFuncionamento')
       .Tag('HorarioFuncionamento')
       .GET('Lista Todos(as)', 'Lista todos(as) os(as) HorarioFuncionamentos')
-        .AddResponse(200, 'Operação bem Sucedida')
+        .AddResponse(200, 'Operaï¿½ï¿½o bem Sucedida')
           .Schema(THorarioFuncionamento)
           .IsArray(True)
         .&End
@@ -232,10 +232,10 @@ initialization
           .Required(True)
           .Schema(SWAG_INTEGER)
         .&End
-        .AddResponse(200, 'Operação bem Sucedida')
+        .AddResponse(200, 'Operaï¿½ï¿½o bem Sucedida')
           .Schema(THorarioFuncionamento)
         .&End
-        .AddResponse(404, 'HorarioFuncionamento não encontrado(a)').&End
+        .AddResponse(404, 'HorarioFuncionamento nï¿½o encontrado(a)').&End
         .AddResponse(400, 'BadRequest')
           .Schema(TAPIError)
         .&End
@@ -246,7 +246,7 @@ initialization
           .Required(True)
           .Schema(SWAG_INTEGER)
         .&End
-        .AddResponse(404, 'HorarioFuncionamento não encontrado(a)').&End
+        .AddResponse(404, 'HorarioFuncionamento nï¿½o encontrado(a)').&End
         .AddResponse(400, 'BadRequest')
           .Schema(TAPIError)
         .&End
