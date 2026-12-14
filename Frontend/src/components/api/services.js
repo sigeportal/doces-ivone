@@ -4,10 +4,9 @@ const API_BASE_URL =
   (typeof process !== 'undefined' && process.env?.VITE_API_URL) ||
   'https://servidor-doces-ivone-fboxwqyjfq-rj.a.run.app/v1';
 
-const API_TOKEN_KEY = 'api_jwt_token';
+const CUSTOMER_TOKEN_KEY = 'customer_jwt_token';
+const LEGACY_API_TOKEN_KEY = 'api_jwt_token';
 const USER_SESSION_KEY = 'user_session';
-
-let tokenPromise = null;
 
 function dispatchSessionChanged() {
   if (
@@ -37,11 +36,8 @@ export function getStoredUserSession() {
 
     const parsed = JSON.parse(raw);
     if (!isValidUserSession(parsed)) {
-      // Auto-migração/limpeza de sessões legadas corrompidas (ex.: {"token": "..."})
-      if (parsed?.token && !localStorage.getItem(API_TOKEN_KEY)) {
-        localStorage.setItem(API_TOKEN_KEY, parsed.token);
-      }
       localStorage.removeItem(USER_SESSION_KEY);
+      localStorage.removeItem(LEGACY_API_TOKEN_KEY);
       return null;
     }
 
@@ -55,50 +51,22 @@ export function getStoredUserSession() {
   }
 }
 
-// Helper para gerenciar o token JWT técnico da API separado da sessão do cliente
+// Helper para gerenciar o token JWT exclusivo da sessão autenticada do cliente
 export const TokenService = {
   getToken() {
-    const token = localStorage.getItem(API_TOKEN_KEY);
+    const token = localStorage.getItem(CUSTOMER_TOKEN_KEY);
     return token || null;
   },
 
   setToken(token) {
     if (token) {
-      localStorage.setItem(API_TOKEN_KEY, token);
+      localStorage.setItem(CUSTOMER_TOKEN_KEY, token);
     }
   },
 
   clearToken() {
-    localStorage.removeItem(API_TOKEN_KEY);
-  },
-
-  async fetchAndSetNewToken() {
-    try {
-      const response = await fetch(`${API_BASE_URL}/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          login: 'ADM',
-          senha: '3694',
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error('Falha ao obter o token JWT');
-      }
-
-      const data = await response.json();
-      const newToken = data['token'];
-      if (!newToken) {
-        throw new Error('Token não encontrado na resposta da API');
-      }
-
-      this.setToken(newToken);
-      return newToken;
-    } catch (error) {
-      this.clearToken();
-      throw error;
-    }
+    localStorage.removeItem(CUSTOMER_TOKEN_KEY);
+    localStorage.removeItem(LEGACY_API_TOKEN_KEY);
   },
 };
 
@@ -132,23 +100,10 @@ async function parseApiResponse(response) {
   return data;
 }
 
-// Helper para fazer requisições autenticadas na API
+// Helper para fazer requisições na API (envia JWT do cliente quando autenticado)
 export async function apiRequest(endpoint, options = {}) {
   const url = `${API_BASE_URL}${endpoint}`;
-
-  let token = TokenService.getToken();
-
-  if (!token) {
-    if (!tokenPromise) {
-      tokenPromise = TokenService.fetchAndSetNewToken();
-    }
-
-    try {
-      token = await tokenPromise;
-    } finally {
-      tokenPromise = null;
-    }
-  }
+  const token = TokenService.getToken();
 
   const config = {
     ...options,
@@ -158,19 +113,14 @@ export async function apiRequest(endpoint, options = {}) {
     },
   };
 
-  if (token) {
+  if (token && !config.headers['Authorization']) {
     config.headers['Authorization'] = `Bearer ${token}`;
   }
 
   const response = await fetch(url, config);
 
-  // Se o token expirou, renova uma vez e refaz a requisição
   if (response.status === 401) {
     TokenService.clearToken();
-    token = await TokenService.fetchAndSetNewToken();
-    config.headers['Authorization'] = `Bearer ${token}`;
-    const newResponse = await fetch(url, config);
-    return await parseApiResponse(newResponse);
   }
 
   return await parseApiResponse(response);
@@ -307,7 +257,7 @@ export const OrderItemService = {
 // Serviço de Autenticação do Cliente
 export const AuthService = {
   async criaUsuario(user) {
-    return await apiRequest('/criaUsuario', {
+    const data = await apiRequest('/criaUsuario', {
       method: 'POST',
       body: JSON.stringify({
         nome: user.displayName,
@@ -316,6 +266,12 @@ export const AuthService = {
         endereco: user.address || '',
       }),
     });
+
+    if (data?.token) {
+      TokenService.setToken(data.token);
+    }
+
+    return data;
   },
 
   setSession(sessionData) {
@@ -338,8 +294,8 @@ export const AuthService = {
   },
 
   async logout() {
-    // Limpa apenas a sessão do cliente, preservando api_jwt_token para o cardápio
     localStorage.removeItem(USER_SESSION_KEY);
+    TokenService.clearToken();
     dispatchSessionChanged();
 
     if (typeof window !== 'undefined' && window.firebase?.auth) {

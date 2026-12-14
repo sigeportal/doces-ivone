@@ -48,29 +48,29 @@ const {
   transformOrderToAPI,
 } = await import('../src/components/api/services.js');
 
-test('1. Isolamento Token API vs Sessão do Cliente', async () => {
+test('1. Catálogo público sem credencial técnica nem sessão do cliente', async () => {
   memoryStorage.clear();
   dispatchedEvents.length = 0;
 
   const products = await ProductService.list({ limit: 5 });
   assert.ok(Array.isArray(products), 'ProductService.list deve retornar array');
 
-  const apiToken = localStorage.getItem('api_jwt_token');
-  assert.ok(typeof apiToken === 'string' && apiToken.length > 10, 'Token técnico deve ser gravado em api_jwt_token');
-
+  assert.equal(localStorage.getItem('api_jwt_token'), null, 'Catálogo público não deve gravar token técnico');
+  assert.equal(localStorage.getItem('customer_jwt_token'), null, 'Visitante não deve receber token de cliente');
   assert.equal(localStorage.getItem('user_session'), null, 'Visitante sem conta não deve preencher user_session');
   assert.equal(await AuthService.getCurrentUser(), null, 'getCurrentUser deve ser null sem conta');
   assert.equal(await AuthService.isAuthenticated(), false, 'isAuthenticated deve ser false sem conta');
 });
 
 test('2. Auto-limpeza de Sessão Legada Corrompida', async () => {
-  // Caso A: objeto legado apenas com token da API dentro de user_session
+  // Caso A: objeto legado apenas com token dentro de user_session
   memoryStorage.clear();
   localStorage.setItem('user_session', JSON.stringify({ token: 'legacy-jwt-token' }));
 
   assert.equal(getStoredUserSession(), null, 'Sessão com apenas token deve retornar null');
   assert.equal(localStorage.getItem('user_session'), null, 'Sessão legada deve ser removida de user_session');
-  assert.equal(localStorage.getItem('api_jwt_token'), 'legacy-jwt-token', 'Token legado deve migrar para api_jwt_token');
+  assert.equal(localStorage.getItem('api_jwt_token'), null, 'Token legado não deve ser promovido');
+  assert.equal(localStorage.getItem('customer_jwt_token'), null, 'Token legado não deve virar token de cliente');
 
   // Caso B: ID não numérico (ex.: UID Firebase)
   localStorage.setItem(
@@ -132,6 +132,17 @@ test('5. Ciclo Completo de Integração (Cliente -> Pedido -> Acompanhamento -> 
 
     testClientId = Number(apiUser?.codigo ?? apiUser?.id);
     assert.ok(Number.isInteger(testClientId) && testClientId > 0, 'criaUsuario deve retornar código numérico > 0');
+    assert.ok(
+      typeof apiUser?.token === 'string' && apiUser.token.length > 10 && localStorage.getItem('customer_jwt_token') === apiUser.token,
+      'criaUsuario deve emitir e salvar JWT exclusivo do cliente em customer_jwt_token'
+    );
+
+    // Garantir que token de cliente não acessa rota administrativa
+    await assert.rejects(
+      () => apiRequest('/pedidos?limit=1', { method: 'GET' }),
+      (err) => err?.status === 403,
+      'Token de cliente deve receber 403 em rota administrativa (/pedidos)'
+    );
 
     const savedSession = AuthService.setSession({
       id: testClientId,
@@ -191,22 +202,35 @@ test('5. Ciclo Completo de Integração (Cliente -> Pedido -> Acompanhamento -> 
     assert.match(transformed.hour, /^\d{2}:\d{2}:\d{2}$/, 'transformAPIOrder.hour deve ter formato HH:mm:ss sem sinal negativo');
     assert.equal(String(transformed.status), '0', 'Status inicial deve ser "0"');
   } finally {
-    if (testClientId && testClientId > 0) {
-      const leftoverOrders = await OrderService.list({ customer_id: testClientId }).catch(() => []);
-      for (const ord of leftoverOrders) {
-        if (ord?.codigo > 0) {
-          await OrderService.delete(ord.codigo).catch((err) => {
-            console.warn(`Aviso cleanup pedido ${ord.codigo}:`, err.message);
-          });
+    const adminLogin = process.env.TEST_ADMIN_LOGIN;
+    const adminPassword = process.env.TEST_ADMIN_PASSWORD;
+    if (testClientId && testClientId > 0 && adminLogin && adminPassword) {
+      const loginData = await apiRequest('/login', {
+        method: 'POST',
+        body: JSON.stringify({ login: adminLogin, senha: adminPassword }),
+      }).catch(() => null);
+      const adminToken = loginData?.token;
+
+      if (adminToken) {
+        const adminHeaders = { Authorization: `Bearer ${adminToken}` };
+        const leftoverOrders = await OrderService.list({ customer_id: testClientId }).catch(() => []);
+        for (const ord of leftoverOrders) {
+          if (ord?.codigo > 0) {
+            await apiRequest(`/pedidos/${ord.codigo}`, { method: 'DELETE', headers: adminHeaders }).catch((err) => {
+              console.warn(`Aviso cleanup pedido ${ord.codigo}:`, err.message);
+            });
+          }
         }
+
+        await apiRequest(`/clientes/${testClientId}`, { method: 'DELETE', headers: adminHeaders }).catch((err) => {
+          console.warn(`Aviso cleanup cliente ${testClientId}:`, err.message);
+        });
+
+        const afterCleanup = await OrderService.list({ customer_id: testClientId });
+        assert.equal(afterCleanup.length, 0, 'Cleanup obrigatório: nenhum pedido de teste pode restar na API');
       }
-
-      await apiRequest(`/clientes/${testClientId}`, { method: 'DELETE' }).catch((err) => {
-        console.warn(`Aviso cleanup cliente ${testClientId}:`, err.message);
-      });
-
-      const afterCleanup = await OrderService.list({ customer_id: testClientId });
-      assert.equal(afterCleanup.length, 0, 'Cleanup obrigatório: nenhum pedido de teste pode restar na API');
+    } else if (testClientId && testClientId > 0) {
+      console.warn('Cleanup administrativo ignorado: defina TEST_ADMIN_LOGIN e TEST_ADMIN_PASSWORD para limpar registros de teste.');
     }
   }
 });

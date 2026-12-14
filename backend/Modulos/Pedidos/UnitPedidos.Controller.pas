@@ -46,6 +46,7 @@ uses
   UnitPedidos.Model,
   UnitTabela.Helpers,
   UnitConstants,
+  UnitValidaTokenJWT.Middleware,
   UnitPdvSchema.Service;
 
 class function TPedidosController.ParseJsonObjectSafe(const Body: string): TJSONObject;
@@ -586,10 +587,24 @@ var
   QueryPag: iQuery;
   OrigemStr, PagoStr, StatusFichaStr: string;
   DescontoVal, SomaPagValor, SomaPagTroco, TotalLiquido: Double;
-  PrimeiroTipoPgm, TipoPgmPag, CodPag: Integer;
+  PrimeiroTipoPgm, TipoPgmPag, CodPag, CliIdSessao: Integer;
+  EhAdmin: Boolean;
   ResJson: TJSONObject;
 begin
   TPdvSchemaService.GarantirEstrutura;
+  EhAdmin := IsAdminSession(Req);
+  CliIdSessao := 0;
+  if not EhAdmin then
+  begin
+    CliIdSessao := GetCustomerIdFromSession(Req);
+    if CliIdSessao <= 0 then
+    begin
+      Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Cliente nao autenticado'))
+         .Status(THTTPStatus.Forbidden);
+      Exit;
+    end;
+  end;
+
   Pedidos := nil;
   PedidosResponse := nil;
   BodyJson := nil;
@@ -641,6 +656,15 @@ begin
         PagoStr := 'N';
     end;
     Pedidos.Pago := PagoStr;
+
+    if not EhAdmin then
+    begin
+      Pedidos.Cli := CliIdSessao;
+      Pedidos.Origem := 'SITE';
+      Pedidos.Mesa := 0;
+      Pedidos.Status_ficha := '';
+      Pedidos.Estado := '0';
+    end;
 
     // Itens
     if Length(PedidosResponse.Itens) > 0 then

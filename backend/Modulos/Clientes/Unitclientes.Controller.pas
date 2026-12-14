@@ -29,7 +29,8 @@ uses
   UnitFunctions,
   UnitClientes.Model,
   UnitConstants,
-  UnitTabela.Helpers;
+  UnitTabela.Helpers,
+  UnitValidaTokenJWT.Middleware;
 
 class procedure TClientesController.Delete(Req: THorseRequest; Res: THorseResponse);
 var Clientes: TClientes;
@@ -144,37 +145,65 @@ begin
 end;
 
 class procedure TClientesController.Post(Req: THorseRequest; Res: THorseResponse);
-var Clientes: TClientes;
+var
+  Clientes: TClientes;
   Codigo: Integer;
   ClienteRequest: TClientes;
+  ResObj: TJSONObject;
 begin
+  Clientes := nil;
+  ClienteRequest := nil;
   try
     Clientes := TClientes.Create(TDatabase.Connection);
     ClienteRequest := TClientes.Create.fromJson<TClientes>(Req.Body);
+    if Trim(ClienteRequest.email).IsEmpty then
+    begin
+      Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'E-mail obrigatorio'))
+         .Status(THTTPStatus.BadRequest);
+      Exit;
+    end;
+
     Clientes.CriaTabela;
-    Clientes.BuscaPorCampo('CLI_EMAIL', ClienteRequest.email);
+    Clientes.BuscaPorCampo('CLI_EMAIL', Trim(ClienteRequest.email));
     Codigo := Clientes.codigo;
     if Codigo = 0 then
     begin
       Codigo := GeraCodigo('CLIENTES', 'CLI_CODIGO');
       Clientes.codigo := Codigo;
       Clientes.nome := ClienteRequest.nome;
-      Clientes.email := ClienteRequest.email;
+      Clientes.email := Trim(ClienteRequest.email);
       Clientes.telefone := ClienteRequest.telefone;
       Clientes.endereco := ClienteRequest.endereco;
       Clientes.SalvaNoBanco(1);
     end;
-    Res.Send<TJSONObject>(Clientes.ToJsonObject);
+
+    ResObj := Clientes.ToJsonObject;
+    ResObj.AddPair('token', GenerateCustomerTokenJWT(Clientes.codigo));
+    Res.Send<TJSONObject>(ResObj);
   finally
+    ClienteRequest.Free;
     Clientes.DisposeOf;
   end;
 end;
 
 class procedure TClientesController.Put(Req: THorseRequest; Res: THorseResponse);
-var Clientes: TClientes;
+var
+  Clientes: TClientes;
+  CliId: Integer;
 begin
+  Clientes := nil;
   try
     Clientes := TClientes.Create(TDatabase.Connection).fromJson<TClientes>(Req.Body);
+    if not IsAdminSession(Req) then
+    begin
+      CliId := GetCustomerIdFromSession(Req);
+      if (CliId <= 0) or (Clientes.codigo <> CliId) then
+      begin
+        Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Acesso negado: voce so pode alterar o proprio perfil'))
+           .Status(THTTPStatus.Forbidden);
+        Exit;
+      end;
+    end;
     Clientes.CriaTabela;
     Clientes.SalvaNoBanco(1);
     Res.Send<TJSONObject>(Clientes.ToJsonObject);
@@ -201,10 +230,8 @@ begin
         .Group
         .Prefix('/v1')
         .Route('/criaUsuario')
-          .Get(Get)
           .Post(Post)
-          .Put(Put)
-        .&End        
+        .&End
 end;
 
 initialization

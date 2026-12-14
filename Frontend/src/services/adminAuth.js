@@ -78,6 +78,11 @@ export const AdminAuthService = {
         return false;
       }
 
+      if (payload.role === 'cliente' || payload.iss === 'DocesIvone.Cliente') {
+        this.logout();
+        return false;
+      }
+
       if (typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()) {
         this.logout();
         return false;
