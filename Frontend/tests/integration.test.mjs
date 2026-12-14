@@ -157,35 +157,40 @@ test('5. Ciclo Completo de Integração (Cliente -> Pedido -> Acompanhamento -> 
     assert.equal(getStoredUserSession()?.id, testClientId, 'getStoredUserSession().id deve bater com o backend');
     assert.ok(dispatchedEvents.includes('user_session_changed'), 'setSession deve notificar listeners');
 
-    // Selecionar produto real para montar o pedido
+    // Selecionar produto real e simular tentativa de adulteração de preço/desconto/taxa/pago
     const catalog = await ProductService.list({ limit: 5 });
     assert.ok(catalog.length > 0, 'Deve existir produto para compor item do pedido de teste');
     const prod = catalog.find((p) => p.estado === 1) || catalog[0];
-    const unitPrice = parseFloat(prod.valor || 10);
+    const realUnitPrice = Math.round(parseFloat(prod.valor || 10) * 100) / 100;
 
-    const apiOrderPayload = transformOrderToAPI({
-      customer_id: testClientId,
-      customer_name: savedSession.name,
-      customer_phone: savedSession.phone,
-      delivery_address: savedSession.address,
-      items: [
-        {
-          product_id: prod.codigo,
-          product_name: prod.nome,
-          quantity: 1,
-          unit_price: unitPrice,
-          total_price: unitPrice,
-          additionals: [],
-        },
-      ],
-      subtotal: unitPrice,
-      delivery_fee: 5,
-      total_amount: unitPrice + 5,
-      payment_method: 'pix',
-      notes: 'Teste integracao automatizado',
-      estimated_delivery: new Date(Date.now() + 45 * 60000).toISOString(),
-      status: '0',
-    });
+    const apiOrderPayload = {
+      ...transformOrderToAPI({
+        customer_id: testClientId,
+        customer_name: savedSession.name,
+        customer_phone: savedSession.phone,
+        delivery_address: savedSession.address,
+        items: [
+          {
+            product_id: prod.codigo,
+            subproduct_id: 0,
+            product_name: prod.nome,
+            quantity: 1,
+            unit_price: 0.01,
+            total_price: 0.01,
+            additionals: [],
+          },
+        ],
+        subtotal: 0.01,
+        delivery_fee: 0,
+        total_amount: 0.01,
+        payment_method: 'pix',
+        notes: 'Teste integracao automatizado',
+        estimated_delivery: new Date(Date.now() + 45 * 60000).toISOString(),
+        status: '0',
+      }),
+      desconto: 999,
+      pago: 'S',
+    };
 
     await OrderService.create(apiOrderPayload);
 
@@ -195,6 +200,14 @@ test('5. Ciclo Completo de Integração (Cliente -> Pedido -> Acompanhamento -> 
     const createdOrder = orders[0];
     assert.equal(Number(createdOrder.cli), testClientId, 'Pedido retornado deve pertencer ao cliente criado');
     assert.ok(Array.isArray(createdOrder.itens) && createdOrder.itens.length >= 1, 'Itens do pedido devem estar preservados');
+    assert.equal(
+      Math.round(Number(createdOrder.valor) * 100) / 100,
+      realUnitPrice,
+      'Backend deve recalcular PED_VALOR com base no preço real do banco'
+    );
+    assert.equal(Number(createdOrder.desconto), 0, 'Backend deve forçar desconto = 0 para pedido de cliente');
+    assert.equal(Number(createdOrder.taxa_entrega), 5, 'Backend deve aplicar taxa_entrega fixa de R$ 5,00');
+    assert.equal(String(createdOrder.pago).toUpperCase(), 'N', 'Backend deve forçar pago = N para pedido de cliente');
 
     const transformed = transformAPIOrder(createdOrder);
     assert.ok(Number(transformed.id) > 0, 'transformAPIOrder.id deve ser > 0');

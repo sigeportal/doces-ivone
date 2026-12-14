@@ -539,6 +539,7 @@ begin
         PedidoJson.AddPair('vlr_pago', TJSONNumber.Create(Query.Dataset.FieldByName('PED_VLR_PAGO').AsCurrency));
         PedidoJson.AddPair('desconto', TJSONNumber.Create(Query.Dataset.FieldByName('PED_DESCONTO').AsCurrency));
         PedidoJson.AddPair('origem', Query.Dataset.FieldByName('PED_ORIGEM').AsString);
+        PedidoJson.AddPair('pago', Query.Dataset.FieldByName('PED_PAGO').AsString.Trim);
 
         LastPedidoID := CurrentPedidoID;
       end;
@@ -603,10 +604,12 @@ var
   BodyJson: TJSONObject;
   PagArr: TJSONArray;
   PagObj: TJSONObject;
-  QueryPag: iQuery;
-  OrigemStr, PagoStr, StatusFichaStr: string;
+  QueryPag, QueryCheck: iQuery;
+  OrigemStr, PagoStr, StatusFichaStr, ProNome, AdiNome: string;
   DescontoVal, SomaPagValor, SomaPagTroco, TotalLiquido: Double;
-  PrimeiroTipoPgm, TipoPgmPag, CodPag, CliIdSessao: Integer;
+  SubtotalCalculado, PrecoUnitario, ProValor, SubValor, SubPeso, AdiValor: Double;
+  QtdAdi, QtdAdiTotal, SomaAdiItem: Double;
+  PrimeiroTipoPgm, TipoPgmPag, CodPag, CliIdSessao, ProEstado: Integer;
   EhAdmin: Boolean;
   ResJson: TJSONObject;
 begin
@@ -633,15 +636,124 @@ begin
 
     Pedidos := TPedidos.Create(TDatabase.Connection);
     Pedidos.CriaTabela;
+
+    if not EhAdmin then
+    begin
+      if Length(PedidosResponse.Itens) = 0 then
+      begin
+        Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Pedido deve conter ao menos um item'))
+           .Status(THTTPStatus.BadRequest);
+        Exit;
+      end;
+
+      SubtotalCalculado := 0;
+      Itens := TArray<TPedEstResponse>(PedidosResponse.Itens);
+      for i := Low(Itens) to High(Itens) do
+      begin
+        if Itens[i].Quantidade <= 0 then
+        begin
+          Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Quantidade invalida'))
+             .Status(THTTPStatus.BadRequest);
+          Exit;
+        end;
+
+        QueryCheck := TDatabase.Query;
+        QueryCheck.Clear;
+        QueryCheck.Add('SELECT PRO_CODIGO, PRO_NOME, PRO_VALOR, PRO_ESTADO FROM PRODUTOS WHERE PRO_CODIGO = :PRO');
+        QueryCheck.AddParam('PRO', Itens[i].Pro);
+        QueryCheck.Open;
+        if QueryCheck.DataSet.IsEmpty then
+        begin
+          Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Produto nao encontrado'))
+             .Status(THTTPStatus.BadRequest);
+          Exit;
+        end;
+
+        ProEstado := QueryCheck.DataSet.FieldByName('PRO_ESTADO').AsInteger;
+        if ProEstado <> 1 then
+        begin
+          Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Produto indisponivel'))
+             .Status(THTTPStatus.BadRequest);
+          Exit;
+        end;
+
+        ProNome := QueryCheck.DataSet.FieldByName('PRO_NOME').AsString;
+        ProValor := QueryCheck.DataSet.FieldByName('PRO_VALOR').AsFloat;
+
+        if Itens[i].Gra > 0 then
+        begin
+          QueryCheck.Clear;
+          QueryCheck.Add('SELECT SUB_CODIGO, SUB_VALOR, SUB_PESO FROM SUBPRODUTOS WHERE SUB_CODIGO = :SUB AND SUB_COD_PRO = :PRO');
+          QueryCheck.AddParam('SUB', Itens[i].Gra);
+          QueryCheck.AddParam('PRO', Itens[i].Pro);
+          QueryCheck.Open;
+          if QueryCheck.DataSet.IsEmpty then
+          begin
+            Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Opcao de peso/tamanho invalida'))
+               .Status(THTTPStatus.BadRequest);
+            Exit;
+          end;
+          SubValor := QueryCheck.DataSet.FieldByName('SUB_VALOR').AsFloat;
+          SubPeso := QueryCheck.DataSet.FieldByName('SUB_PESO').AsFloat;
+          if (ProValor > 0) and (SubPeso > 0) then
+            PrecoUnitario := RoundTo((ProValor * SubPeso) / 1000, -2)
+          else
+            PrecoUnitario := RoundTo(SubValor, -2);
+        end
+        else
+          PrecoUnitario := RoundTo(ProValor, -2);
+
+        Itens[i].Valor := PrecoUnitario;
+        if Trim(Itens[i].Nome).IsEmpty then
+          Itens[i].Nome := ProNome;
+
+        SomaAdiItem := 0;
+        if Length(Itens[i].Adicionais) > 0 then
+        begin
+          for a := Low(Itens[i].Adicionais) to High(Itens[i].Adicionais) do
+          begin
+            QtdAdi := Itens[i].Adicionais[a].Quantidade;
+            if QtdAdi <= 0 then
+              QtdAdi := 1;
+
+            QueryCheck.Clear;
+            QueryCheck.Add('SELECT ADI_CODIGO, ADI_NOME, ADI_VALOR FROM ADICIONAIS WHERE ADI_CODIGO = :ADI');
+            QueryCheck.AddParam('ADI', Itens[i].Adicionais[a].Codigo);
+            QueryCheck.Open;
+            if QueryCheck.DataSet.IsEmpty then
+            begin
+              Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Adicional nao encontrado'))
+                 .Status(THTTPStatus.BadRequest);
+              Exit;
+            end;
+
+            AdiNome := QueryCheck.DataSet.FieldByName('ADI_NOME').AsString;
+            AdiValor := RoundTo(QueryCheck.DataSet.FieldByName('ADI_VALOR').AsFloat, -2);
+            QtdAdiTotal := QtdAdi * Itens[i].Quantidade;
+
+            Itens[i].Adicionais[a].Valor := AdiValor;
+            Itens[i].Adicionais[a].Nome := AdiNome;
+            Itens[i].Adicionais[a].Quantidade := QtdAdiTotal;
+
+            SomaAdiItem := SomaAdiItem + (AdiValor * QtdAdiTotal);
+          end;
+        end;
+
+        SubtotalCalculado := SubtotalCalculado +
+          RoundTo(PrecoUnitario * Itens[i].Quantidade, -2) +
+          RoundTo(SomaAdiItem, -2);
+      end;
+    end;
+
     Pedidos.Codigo := PedidosResponse.Codigo;
     if Pedidos.Codigo = 0 then
       Pedidos.Codigo := GeraCodigo('PEDIDOS', 'PED_CODIGO');
     Pedidos.Data := Date;
     Pedidos.Cli := PedidosResponse.Cli;
-    Pedidos.Valor := PedidosResponse.Valor;
+    Pedidos.Valor := Max(0, PedidosResponse.Valor);
     Pedidos.Obs := Copy(PedidosResponse.Obs, 1, 100);
-    Pedidos.Troco := PedidosResponse.Troco;
-    Pedidos.Taxa_entrega := PedidosResponse.Taxa_entrega;
+    Pedidos.Troco := Max(0, PedidosResponse.Troco);
+    Pedidos.Taxa_entrega := Max(0, PedidosResponse.Taxa_entrega);
     Pedidos.Cli_nome := PedidosResponse.Cli_nome;
     Pedidos.End_entrega := PedidosResponse.End_entrega;
     Pedidos.Tipo_pgm := PedidosResponse.Tipo_pgm;
@@ -649,7 +761,7 @@ begin
     Pedidos.Tempo_previsto := PedidosResponse.Tempo_previsto;
     Pedidos.Cpf_cnpj := PedidosResponse.Cpf_cnpj;
     Pedidos.Estado := PedidosResponse.Estado;
-    Pedidos.Vlr_pago := PedidosResponse.Vlr_pago;
+    Pedidos.Vlr_pago := Max(0, PedidosResponse.Vlr_pago);
 
     // Novos campos PDV (lidos do DTO ou fallback do JSON bruto)
     Pedidos.Mesa := GetJsonInt(BodyJson, 'mesa', 'Mesa', PedidosResponse.Mesa);
@@ -664,6 +776,7 @@ begin
     Pedidos.Status_ficha := StatusFichaStr;
 
     DescontoVal := Max(0, GetJsonFloat(BodyJson, 'desconto', 'Desconto', PedidosResponse.Desconto));
+    DescontoVal := Min(DescontoVal, Pedidos.Valor + Pedidos.Taxa_entrega);
     Pedidos.Desconto := DescontoVal;
 
     PagoStr := GetJsonStr(BodyJson, 'pago', 'Pago', PedidosResponse.Pago).Trim.ToUpper;
@@ -683,6 +796,12 @@ begin
       Pedidos.Mesa := 0;
       Pedidos.Status_ficha := '';
       Pedidos.Estado := '0';
+      Pedidos.Valor := RoundTo(SubtotalCalculado, -2);
+      Pedidos.Desconto := 0;
+      Pedidos.Taxa_entrega := 5.00;
+      Pedidos.Pago := 'N';
+      Pedidos.Vlr_pago := 0;
+      Pedidos.Troco := Max(0, PedidosResponse.Troco);
     end;
 
     // Itens
@@ -737,9 +856,9 @@ begin
       end;
     end;
 
-    // Pagamentos (unico ou dividido)
+    // Pagamentos (unico ou dividido - apenas admin/PDV)
     PagArr := GetJsonArrayCI(BodyJson, 'pagamentos', 'Pagamentos');
-    if (PagArr <> nil) and (PagArr.Count > 0) then
+    if EhAdmin and (PagArr <> nil) and (PagArr.Count > 0) then
     begin
       SomaPagValor := 0;
       SomaPagTroco := 0;
@@ -787,11 +906,21 @@ begin
     ResJson := PedidosResponse.ToJsonObject;
     ResJson.RemovePair('codigo');
     ResJson.AddPair('codigo', TJSONNumber.Create(Pedidos.Codigo));
+    ResJson.RemovePair('valor');
+    ResJson.AddPair('valor', TJSONNumber.Create(Pedidos.Valor));
+    ResJson.RemovePair('taxa_entrega');
+    ResJson.AddPair('taxa_entrega', TJSONNumber.Create(Pedidos.Taxa_entrega));
+    ResJson.RemovePair('origem');
     ResJson.AddPair('origem', Pedidos.Origem);
+    ResJson.RemovePair('desconto');
     ResJson.AddPair('desconto', TJSONNumber.Create(Pedidos.Desconto));
+    ResJson.RemovePair('pago');
     ResJson.AddPair('pago', Pedidos.Pago);
+    ResJson.RemovePair('tipo_pgm');
     ResJson.AddPair('tipo_pgm', TJSONNumber.Create(Pedidos.Tipo_pgm));
+    ResJson.RemovePair('vlr_pago');
     ResJson.AddPair('vlr_pago', TJSONNumber.Create(Pedidos.Vlr_pago));
+    ResJson.RemovePair('pagamentos');
     ResJson.AddPair('pagamentos', BuscaPagamentosJson(Pedidos.Codigo));
     Res.Send<TJSONObject>(ResJson).Status(THTTPStatus.Created);
   finally

@@ -510,6 +510,7 @@ export function transformOrderToAPI(order) {
     Vlr_pago: order.payment_status === 'aprovado' ? parseFloat(order.total_amount) : 0,
     Itens: (order.items || []).map((item) => ({
       Pro: item.product_id,
+      Gra: Number(item.subproduct_id || 0),
       Nome: item.product_name,
       Quantidade: item.quantity,
       Valor: parseFloat(item.unit_price),
