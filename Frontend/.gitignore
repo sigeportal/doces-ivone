@@ -14,8 +14,17 @@ dist-ssr
 
 # Environment variables
 .env
-.env.*
-!.env.example
+playwright-report/
+test-results/
+
+.env
+playwright-report/
+test-results/
+.*
+!.env
+playwright-report/
+test-results/
+.example
 dist
 dist-ssr
 *.local
@@ -33,3 +42,5 @@ dist-ssr
 *.sw?
 
 .env
+playwright-report/
+test-results/
