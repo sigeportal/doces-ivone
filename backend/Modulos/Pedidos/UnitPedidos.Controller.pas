@@ -12,6 +12,7 @@ uses
   System.Math,
   UnitPedEst.Model,
   System.Generics.Collections,
+  System.Variants,
   UnitPedEstAdicionais.Model;
 
 type
@@ -147,40 +148,40 @@ end;
 
 class procedure TPedidosController.Delete(Req: THorseRequest; Res: THorseResponse; Next: TProc);
 var
-  Pedidos: TPedidos;
   id: Integer;
-  Query: iQuery;
+  TxQuery: iQuery;
 begin
   TPdvSchemaService.GarantirEstrutura;
-  Pedidos := nil;
+  id := Req.Params.Items['id'].ToInteger();
+
+  TxQuery := TDatabase.Query;
+  TPdvSchemaService.BeginTx(TxQuery);
   try
-    id := Req.Params.Items['id'].ToInteger();
+    TxQuery.Clear;
+    TxQuery.Add('DELETE FROM PED_EST_ADICIONAIS WHERE PEA_PE IN (SELECT PE_CODIGO FROM PED_EST WHERE PE_PED = :ID)');
+    TxQuery.AddParam('ID', id);
+    TxQuery.ExecSQL;
 
-    Query := TDatabase.Query;
-    Query.Clear;
-    Query.Add('DELETE FROM PED_EST_ADICIONAIS WHERE PEA_PE IN (SELECT PE_CODIGO FROM PED_EST WHERE PE_PED = :ID)');
-    Query.AddParam('ID', id);
-    Query.ExecSQL;
+    TxQuery.Clear;
+    TxQuery.Add('DELETE FROM PED_EST WHERE PE_PED = :ID');
+    TxQuery.AddParam('ID', id);
+    TxQuery.ExecSQL;
 
-    Query.Clear;
-    Query.Add('DELETE FROM PED_EST WHERE PE_PED = :ID');
-    Query.AddParam('ID', id);
-    Query.ExecSQL;
+    TxQuery.Clear;
+    TxQuery.Add('DELETE FROM PED_PAGAMENTOS WHERE PP_PED = :ID');
+    TxQuery.AddParam('ID', id);
+    TxQuery.ExecSQL;
 
-    Query.Clear;
-    Query.Add('DELETE FROM PED_PAGAMENTOS WHERE PP_PED = :ID');
-    Query.AddParam('ID', id);
-    Query.ExecSQL;
+    TxQuery.Clear;
+    TxQuery.Add('DELETE FROM PEDIDOS WHERE PED_CODIGO = :ID');
+    TxQuery.AddParam('ID', id);
+    TxQuery.ExecSQL;
 
-    Pedidos := TPedidos.Create(TDatabase.Connection);
-    try
-      Pedidos.Apagar(id);
-    except
-      // Ignora se registro principal em PEDIDOS ja havia sido removido
-    end;
+    TPdvSchemaService.CommitTx(TxQuery);
     Res.Send('').Status(THTTPStatus.NoContent);
-  finally
-    Pedidos.DisposeOf;
+  except
+    TPdvSchemaService.RollbackTx(TxQuery);
+    raise;
   end;
 end;
 
@@ -599,17 +600,15 @@ var
   PedidosResponse: TPedidosResponse;
   Itens: TArray<TPedEstResponse>;
   i, a, p: Integer;
-  PedEst: TPedEst;
-  PedEstAdi: TPedEstAdicionais;
   BodyJson: TJSONObject;
   PagArr: TJSONArray;
   PagObj: TJSONObject;
-  QueryPag, QueryCheck: iQuery;
-  OrigemStr, PagoStr, StatusFichaStr, ProNome, AdiNome: string;
+  TxQuery, QueryCheck: iQuery;
+  OrigemStr, PagoStr, StatusFichaStr, ProNome, AdiNome, ItemEstadoStr: string;
   DescontoVal, SomaPagValor, SomaPagTroco, TotalLiquido: Double;
   SubtotalCalculado, PrecoUnitario, ProValor, SubValor, SubPeso, AdiValor: Double;
   QtdAdi, QtdAdiTotal, SomaAdiItem: Double;
-  PrimeiroTipoPgm, TipoPgmPag, CodPag, CliIdSessao, ProEstado: Integer;
+  PrimeiroTipoPgm, TipoPgmPag, CodPag, CodItem, CodAdi, CliIdSessao, ProEstado: Integer;
   EhAdmin: Boolean;
   ResJson: TJSONObject;
 begin
@@ -745,9 +744,6 @@ begin
       end;
     end;
 
-    Pedidos.Codigo := PedidosResponse.Codigo;
-    if Pedidos.Codigo = 0 then
-      Pedidos.Codigo := GeraCodigo('PEDIDOS', 'PED_CODIGO');
     Pedidos.Data := Date;
     Pedidos.Cli := PedidosResponse.Cli;
     Pedidos.Valor := Max(0, PedidosResponse.Valor);
@@ -804,59 +800,7 @@ begin
       Pedidos.Troco := Max(0, PedidosResponse.Troco);
     end;
 
-    // Itens
-    if Length(PedidosResponse.Itens) > 0 then
-    begin
-      Itens := TArray<TPedEstResponse>(PedidosResponse.Itens);
-      for i := Low(Itens) to High(Itens) do
-      begin
-        PedEst := TPedEst.Create(TDatabase.Connection);
-        try
-          PedEst.CriaTabela;
-          PedEst.Codigo := Itens[i].Codigo;
-          if PedEst.Codigo = 0 then
-            PedEst.Codigo := GeraCodigo('PED_EST', 'PE_CODIGO');
-          PedEst.Quantidade := Itens[i].Quantidade;
-          PedEst.Pro := Itens[i].Pro;
-          PedEst.Valor := Itens[i].Valor;
-          PedEst.Nome := Copy(Itens[i].Nome, 1, 120);
-          PedEst.Ped := Pedidos.Codigo;
-          PedEst.Embalagem := Itens[i].Embalagem;
-          PedEst.Gra := Itens[i].Gra;
-          if Itens[i].Estado.Trim.IsEmpty then
-            PedEst.Estado := 'A'
-          else
-            PedEst.Estado := Itens[i].Estado;
-          PedEst.Obs := Copy(Itens[i].Obs, 1, 100);
-          PedEst.Hora := Now;
-          PedEst.SalvaNoBanco();
-
-          if Length(Itens[i].Adicionais) > 0 then
-          begin
-            for a := Low(Itens[i].Adicionais) to High(Itens[i].Adicionais) do
-            begin
-              PedEstAdi := TPedEstAdicionais.Create(TDatabase.Connection);
-              PedEstAdi.CriaTabela;
-              try
-                PedEstAdi.Codigo := PedEstAdi.GeraCodigo('PEA_CODIGO');
-                PedEstAdi.CodPedEst := PedEst.Codigo;
-                PedEstAdi.CodAdi := Itens[i].Adicionais[a].Codigo;
-                PedEstAdi.Quantidade := Itens[i].Adicionais[a].Quantidade;
-                PedEstAdi.Valor := Itens[i].Adicionais[a].Valor;
-                PedEstAdi.Nome := Copy(Itens[i].Adicionais[a].Nome, 1, 50);
-                PedEstAdi.SalvaNoBanco();
-              finally
-                PedEstAdi.DisposeOf;
-              end;
-            end;
-          end;
-        finally
-          PedEst.DisposeOf;
-        end;
-      end;
-    end;
-
-    // Pagamentos (unico ou dividido - apenas admin/PDV)
+    // Pre-calcula resumo de pagamentos (apenas admin/PDV) antes do INSERT do pedido pai
     PagArr := GetJsonArrayCI(BodyJson, 'pagamentos', 'Pagamentos');
     if EhAdmin and (PagArr <> nil) and (PagArr.Count > 0) then
     begin
@@ -870,19 +814,6 @@ begin
         TipoPgmPag := GetJsonInt(PagObj, 'tipo_pgm', 'Tipo_pgm', 0);
         if p = 0 then
           PrimeiroTipoPgm := TipoPgmPag;
-
-        CodPag := GeraCodigo('PED_PAGAMENTOS', 'PP_CODIGO');
-        QueryPag := TDatabase.Query;
-        QueryPag.Clear;
-        QueryPag.Add('INSERT INTO PED_PAGAMENTOS (PP_CODIGO, PP_PED, PP_TIPO_PGM, PP_VALOR, PP_TROCO)');
-        QueryPag.Add('VALUES (:CODIGO, :PED, :TIPO, :VALOR, :TROCO)');
-        QueryPag.AddParam('CODIGO', CodPag);
-        QueryPag.AddParam('PED', Pedidos.Codigo);
-        QueryPag.AddParam('TIPO', TipoPgmPag);
-        QueryPag.AddParam('VALOR', GetJsonFloat(PagObj, 'valor', 'Valor', 0));
-        QueryPag.AddParam('TROCO', GetJsonFloat(PagObj, 'troco', 'Troco', 0));
-        QueryPag.ExecSQL;
-
         SomaPagValor := SomaPagValor + GetJsonFloat(PagObj, 'valor', 'Valor', 0);
         SomaPagTroco := SomaPagTroco + GetJsonFloat(PagObj, 'troco', 'Troco', 0);
       end;
@@ -900,7 +831,131 @@ begin
         Pedidos.Vlr_pago := Min(SomaPagValor, TotalLiquido);
     end;
 
-    Pedidos.SalvaNoBanco(1);
+    // Gravacao atomica em transacao unica (pai antes dos filhos)
+    TxQuery := TDatabase.Query;
+    TPdvSchemaService.BeginTx(TxQuery);
+    try
+      Pedidos.Codigo := PedidosResponse.Codigo;
+      if Pedidos.Codigo <= 0 then
+        Pedidos.Codigo := TPdvSchemaService.NextIdTx(TxQuery, 'PEDIDOS', 'PED_CODIGO');
+
+      TxQuery.Clear;
+      TxQuery.Add('INSERT INTO PEDIDOS (');
+      TxQuery.Add('  PED_CODIGO, PED_DATA, PED_CLI, PED_VALOR, PED_OBS, PED_TROCO,');
+      TxQuery.Add('  PED_TAXA_ENTREGA, PED_CLI_NOME, PED_END_ENTREGA, PED_TIPO_PGM, PED_HORA,');
+      TxQuery.Add('  PED_TEMPO_PREVISTO, PED_CPF_CNPJ, PED_ESTADO, PED_VLR_PAGO,');
+      TxQuery.Add('  PED_MESA, PED_ORIGEM, PED_STATUS_FICHA, PED_DESCONTO, PED_PAGO');
+      TxQuery.Add(') VALUES (');
+      TxQuery.Add('  :CODIGO, :DATA, :CLI, :VALOR, :OBS, :TROCO,');
+      TxQuery.Add('  :TAXA_ENTREGA, :CLI_NOME, :END_ENTREGA, :TIPO_PGM, :HORA,');
+      TxQuery.Add('  :TEMPO_PREVISTO, :CPF_CNPJ, :ESTADO, :VLR_PAGO,');
+      TxQuery.Add('  :MESA, :ORIGEM, :STATUS_FICHA, :DESCONTO, :PAGO');
+      TxQuery.Add(')');
+      TxQuery.AddParam('CODIGO', Pedidos.Codigo);
+      TxQuery.AddParam('DATA', Pedidos.Data);
+      TxQuery.AddParam('CLI', Pedidos.Cli);
+      TxQuery.AddParam('VALOR', Pedidos.Valor);
+      TxQuery.AddParam('OBS', Pedidos.Obs);
+      TxQuery.AddParam('TROCO', Pedidos.Troco);
+      TxQuery.AddParam('TAXA_ENTREGA', Pedidos.Taxa_entrega);
+      TxQuery.AddParam('CLI_NOME', Copy(Pedidos.Cli_nome, 1, 200));
+      TxQuery.AddParam('END_ENTREGA', Copy(Pedidos.End_entrega, 1, 200));
+      TxQuery.AddParam('TIPO_PGM', Pedidos.Tipo_pgm);
+      TxQuery.AddParam('HORA', VarFromDateTime(Pedidos.Hora));
+      TxQuery.AddParam('TEMPO_PREVISTO', VarFromDateTime(Pedidos.Tempo_previsto));
+      TxQuery.AddParam('CPF_CNPJ', Copy(Pedidos.Cpf_cnpj, 1, 18));
+      TxQuery.AddParam('ESTADO', Copy(Pedidos.Estado, 1, 30));
+      TxQuery.AddParam('VLR_PAGO', Pedidos.Vlr_pago);
+      TxQuery.AddParam('MESA', Pedidos.Mesa);
+      TxQuery.AddParam('ORIGEM', Copy(Pedidos.Origem, 1, 20));
+      TxQuery.AddParam('STATUS_FICHA', Copy(Pedidos.Status_ficha, 1, 1));
+      TxQuery.AddParam('DESCONTO', Pedidos.Desconto);
+      TxQuery.AddParam('PAGO', Copy(Pedidos.Pago, 1, 1));
+      TxQuery.ExecSQL;
+
+      // Itens e adicionais
+      if Length(PedidosResponse.Itens) > 0 then
+      begin
+        Itens := TArray<TPedEstResponse>(PedidosResponse.Itens);
+        for i := Low(Itens) to High(Itens) do
+        begin
+          CodItem := Itens[i].Codigo;
+          if CodItem <= 0 then
+            CodItem := TPdvSchemaService.NextIdTx(TxQuery, 'PED_EST', 'PE_CODIGO');
+
+          if Itens[i].Estado.Trim.IsEmpty then
+            ItemEstadoStr := 'A'
+          else
+            ItemEstadoStr := Copy(Itens[i].Estado.Trim, 1, 1);
+
+          TxQuery.Clear;
+          TxQuery.Add('INSERT INTO PED_EST (');
+          TxQuery.Add('  PE_CODIGO, PE_PED, PE_PRO, PE_NOME, PE_QUANTIDADE, PE_VALOR,');
+          TxQuery.Add('  PE_EMBALAGEM, PE_GRA, PE_ESTADO, PE_OBS, PE_HORA');
+          TxQuery.Add(') VALUES (');
+          TxQuery.Add('  :CODIGO, :PED, :PRO, :NOME, :QTD, :VALOR,');
+          TxQuery.Add('  :EMB, :GRA, :ESTADO, :OBS, :HORA');
+          TxQuery.Add(')');
+          TxQuery.AddParam('CODIGO', CodItem);
+          TxQuery.AddParam('PED', Pedidos.Codigo);
+          TxQuery.AddParam('PRO', Itens[i].Pro);
+          TxQuery.AddParam('NOME', Copy(Itens[i].Nome, 1, 120));
+          TxQuery.AddParam('QTD', Itens[i].Quantidade);
+          TxQuery.AddParam('VALOR', Itens[i].Valor);
+          TxQuery.AddParam('EMB', Copy(Itens[i].Embalagem, 1, 10));
+          TxQuery.AddParam('GRA', Itens[i].Gra);
+          TxQuery.AddParam('ESTADO', ItemEstadoStr);
+          TxQuery.AddParam('OBS', Copy(Itens[i].Obs, 1, 100));
+          TxQuery.AddParam('HORA', Now);
+          TxQuery.ExecSQL;
+
+          if Length(Itens[i].Adicionais) > 0 then
+          begin
+            for a := Low(Itens[i].Adicionais) to High(Itens[i].Adicionais) do
+            begin
+              CodAdi := TPdvSchemaService.NextIdTx(TxQuery, 'PED_EST_ADICIONAIS', 'PEA_CODIGO');
+              TxQuery.Clear;
+              TxQuery.Add('INSERT INTO PED_EST_ADICIONAIS (PEA_CODIGO, PEA_PE, PEA_ADI, PEA_NOME, PEA_QUANTIDADE, PEA_VALOR)');
+              TxQuery.Add('VALUES (:CODIGO, :PE, :ADI, :NOME, :QTD, :VALOR)');
+              TxQuery.AddParam('CODIGO', CodAdi);
+              TxQuery.AddParam('PE', CodItem);
+              TxQuery.AddParam('ADI', Itens[i].Adicionais[a].Codigo);
+              TxQuery.AddParam('NOME', Copy(Itens[i].Adicionais[a].Nome, 1, 50));
+              TxQuery.AddParam('QTD', Itens[i].Adicionais[a].Quantidade);
+              TxQuery.AddParam('VALOR', Itens[i].Adicionais[a].Valor);
+              TxQuery.ExecSQL;
+            end;
+          end;
+        end;
+      end;
+
+      // Pagamentos (apenas admin/PDV)
+      if EhAdmin and (PagArr <> nil) and (PagArr.Count > 0) then
+      begin
+        for p := 0 to PagArr.Count - 1 do
+        begin
+          if not (PagArr.Items[p] is TJSONObject) then Continue;
+          PagObj := TJSONObject(PagArr.Items[p]);
+          TipoPgmPag := GetJsonInt(PagObj, 'tipo_pgm', 'Tipo_pgm', 0);
+
+          CodPag := TPdvSchemaService.NextIdTx(TxQuery, 'PED_PAGAMENTOS', 'PP_CODIGO');
+          TxQuery.Clear;
+          TxQuery.Add('INSERT INTO PED_PAGAMENTOS (PP_CODIGO, PP_PED, PP_TIPO_PGM, PP_VALOR, PP_TROCO)');
+          TxQuery.Add('VALUES (:CODIGO, :PED, :TIPO, :VALOR, :TROCO)');
+          TxQuery.AddParam('CODIGO', CodPag);
+          TxQuery.AddParam('PED', Pedidos.Codigo);
+          TxQuery.AddParam('TIPO', TipoPgmPag);
+          TxQuery.AddParam('VALOR', GetJsonFloat(PagObj, 'valor', 'Valor', 0));
+          TxQuery.AddParam('TROCO', GetJsonFloat(PagObj, 'troco', 'Troco', 0));
+          TxQuery.ExecSQL;
+        end;
+      end;
+
+      TPdvSchemaService.CommitTx(TxQuery);
+    except
+      TPdvSchemaService.RollbackTx(TxQuery);
+      raise;
+    end;
 
     PedidosResponse.Codigo := Pedidos.Codigo;
     ResJson := PedidosResponse.ToJsonObject;
@@ -979,46 +1034,53 @@ end;
 class procedure TPedidosController.Cancelar(Req: THorseRequest; Res: THorseResponse; Next: TProc);
 var
   Id, CodMesa: Integer;
-  Query, QueryUpd, QueryCheck: iQuery;
+  TxQuery: iQuery;
   ResObj: TJSONObject;
 begin
   TPdvSchemaService.GarantirEstrutura;
   Id := Req.Params.Items['id'].ToInteger();
 
-  Query := TDatabase.Query;
-  Query.Clear;
-  Query.Add('SELECT PED_CODIGO, PED_MESA FROM PEDIDOS WHERE PED_CODIGO = :ID');
-  Query.AddParam('ID', Id);
-  Query.Open;
+  TxQuery := TDatabase.Query;
+  TPdvSchemaService.BeginTx(TxQuery);
+  try
+    TxQuery.Clear;
+    TxQuery.Add('SELECT PED_CODIGO, PED_MESA FROM PEDIDOS WHERE PED_CODIGO = :ID');
+    TxQuery.AddParam('ID', Id);
+    TxQuery.Open;
 
-  if Query.DataSet.IsEmpty then
-  begin
-    Res.Send(TJSONObject.Create.AddPair('error', 'Pedido nao encontrado')).Status(THTTPStatus.NotFound);
-    Exit;
-  end;
-
-  CodMesa := Query.DataSet.FieldByName('PED_MESA').AsInteger;
-
-  QueryUpd := TDatabase.Query;
-  QueryUpd.Clear;
-  QueryUpd.Add('UPDATE PEDIDOS SET PED_ESTADO = ''4'', PED_STATUS_FICHA = ''E'' WHERE PED_CODIGO = :ID');
-  QueryUpd.AddParam('ID', Id);
-  QueryUpd.ExecSQL;
-
-  if CodMesa > 0 then
-  begin
-    QueryCheck := TDatabase.Query;
-    QueryCheck.Clear;
-    QueryCheck.Add('SELECT FIRST 1 1 FROM PEDIDOS WHERE PED_MESA = :MESA AND PED_STATUS_FICHA = ''A''');
-    QueryCheck.AddParam('MESA', CodMesa);
-    QueryCheck.Open;
-    if QueryCheck.DataSet.IsEmpty then
+    if TxQuery.DataSet.IsEmpty then
     begin
-      QueryUpd.Clear;
-      QueryUpd.Add('UPDATE MESAS SET MES_ESTADO = ''A'' WHERE MES_CODIGO = :MESA');
-      QueryUpd.AddParam('MESA', CodMesa);
-      QueryUpd.ExecSQL;
+      TPdvSchemaService.RollbackTx(TxQuery);
+      Res.Send(TJSONObject.Create.AddPair('error', 'Pedido nao encontrado')).Status(THTTPStatus.NotFound);
+      Exit;
     end;
+
+    CodMesa := TxQuery.DataSet.FieldByName('PED_MESA').AsInteger;
+
+    TxQuery.Clear;
+    TxQuery.Add('UPDATE PEDIDOS SET PED_ESTADO = ''4'', PED_STATUS_FICHA = ''E'' WHERE PED_CODIGO = :ID');
+    TxQuery.AddParam('ID', Id);
+    TxQuery.ExecSQL;
+
+    if CodMesa > 0 then
+    begin
+      TxQuery.Clear;
+      TxQuery.Add('SELECT FIRST 1 1 FROM PEDIDOS WHERE PED_MESA = :MESA AND PED_STATUS_FICHA = ''A''');
+      TxQuery.AddParam('MESA', CodMesa);
+      TxQuery.Open;
+      if TxQuery.DataSet.IsEmpty then
+      begin
+        TxQuery.Clear;
+        TxQuery.Add('UPDATE MESAS SET MES_ESTADO = ''A'' WHERE MES_CODIGO = :MESA');
+        TxQuery.AddParam('MESA', CodMesa);
+        TxQuery.ExecSQL;
+      end;
+    end;
+
+    TPdvSchemaService.CommitTx(TxQuery);
+  except
+    TPdvSchemaService.RollbackTx(TxQuery);
+    raise;
   end;
 
   ResObj := TJSONObject.Create;

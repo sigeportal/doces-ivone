@@ -17,6 +17,10 @@ type
     class procedure ExecDDL(const ASQL: string);
   public
     class procedure GarantirEstrutura;
+    class procedure BeginTx(const AQuery: iQuery);
+    class procedure CommitTx(const AQuery: iQuery);
+    class procedure RollbackTx(const AQuery: iQuery);
+    class function NextIdTx(const AQuery: iQuery; const ATabela, ACampo: string): Integer;
     class function IsAllowedColumn(const AColumn: string; const AAllowed: array of string): Boolean;
     class function ParseIsoDate(const AValue: string; out ADate: TDateTime): Boolean;
     class function DateToIsoStr(const ADate: TDateTime): string;
@@ -26,6 +30,7 @@ type
 implementation
 
 uses
+  FireDAC.Comp.Client,
   UnitDatabase;
 
 class function TPdvSchemaService.TabelaExiste(const ANomeTabela: string): Boolean;
@@ -144,6 +149,48 @@ begin
   end;
 
   FVerificado := True;
+end;
+
+class procedure TPdvSchemaService.BeginTx(const AQuery: iQuery);
+var
+  Conn: TFDCustomConnection;
+begin
+  if not Assigned(AQuery) then Exit;
+  Conn := TFDQuery(AQuery.Query).Connection;
+  if Assigned(Conn) and (not Conn.InTransaction) then
+    Conn.StartTransaction;
+end;
+
+class procedure TPdvSchemaService.CommitTx(const AQuery: iQuery);
+var
+  Conn: TFDCustomConnection;
+begin
+  if not Assigned(AQuery) then Exit;
+  Conn := TFDQuery(AQuery.Query).Connection;
+  if Assigned(Conn) and Conn.InTransaction then
+    Conn.Commit;
+end;
+
+class procedure TPdvSchemaService.RollbackTx(const AQuery: iQuery);
+var
+  Conn: TFDCustomConnection;
+begin
+  if not Assigned(AQuery) then Exit;
+  Conn := TFDQuery(AQuery.Query).Connection;
+  if Assigned(Conn) and Conn.InTransaction then
+    Conn.Rollback;
+end;
+
+class function TPdvSchemaService.NextIdTx(const AQuery: iQuery; const ATabela, ACampo: string): Integer;
+begin
+  AQuery.Clear;
+  AQuery.Open('SELECT COALESCE(MAX(' + ACampo + '), 0) + 1 FROM ' + ATabela);
+  if AQuery.DataSet.IsEmpty then
+    Result := 1
+  else
+    Result := AQuery.DataSet.Fields[0].AsInteger;
+  if Result < 1 then
+    Result := 1;
 end;
 
 class function TPdvSchemaService.IsAllowedColumn(const AColumn: string; const AAllowed: array of string): Boolean;
