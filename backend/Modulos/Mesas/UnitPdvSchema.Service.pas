@@ -120,6 +120,21 @@ begin
     );
   end;
 
+  // Tabela PED_EST_ADICIONAIS
+  if not TabelaExiste('PED_EST_ADICIONAIS') then
+  begin
+    ExecDDL(
+      'CREATE TABLE PED_EST_ADICIONAIS (' +
+      '  PEA_CODIGO INTEGER NOT NULL PRIMARY KEY,' +
+      '  PEA_PE INTEGER REFERENCES PED_EST(PE_CODIGO),' +
+      '  PEA_ADI INTEGER REFERENCES ADICIONAIS(ADI_CODIGO),' +
+      '  PEA_NOME VARCHAR(50),' +
+      '  PEA_QUANTIDADE NUMERIC(9,2),' +
+      '  PEA_VALOR NUMERIC(12,4)' +
+      ')'
+    );
+  end;
+
   // Colunas novas em PEDIDOS
   if TabelaExiste('PEDIDOS') then
   begin

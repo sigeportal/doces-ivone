@@ -20,6 +20,8 @@ type
   private
     class function BuscaItens(CodPedido: integer): TList<TPedEst>;
     class function BuscaPagamentosJson(CodPedido: integer): TJSONArray;
+    class procedure CarregarPagamentosEmLote(const PedidoIds: TList<Integer>; const PagMap: TDictionary<Integer, TJSONArray>);
+    class procedure CarregarAdicionaisEmLote(const ItemIds: TList<Integer>; const ItemMap: TDictionary<Integer, TJSONObject>);
     class function ParseJsonObjectSafe(const Body: string): TJSONObject;
     class function GetJsonStr(Obj: TJSONObject; const Key1, Key2: string; const DefaultVal: string = ''): string;
     class function GetJsonFloat(Obj: TJSONObject; const Key1, Key2: string; const DefaultVal: Double = 0): Double;
@@ -149,6 +151,152 @@ begin
   end;
 end;
 
+class procedure TPedidosController.CarregarPagamentosEmLote(const PedidoIds: TList<Integer>; const PagMap: TDictionary<Integer, TJSONArray>);
+const
+  CHUNK_SIZE = 500;
+var
+  StartIdx, EndIdx, I, PedId: Integer;
+  IdsBuilder: TStringBuilder;
+  QueryPag: iQuery;
+  PagArr: TJSONArray;
+  PagObj: TJSONObject;
+begin
+  if (PedidoIds = nil) or (PedidoIds.Count = 0) or (PagMap = nil) then
+    Exit;
+
+  QueryPag := TDatabase.Query;
+  StartIdx := 0;
+  while StartIdx < PedidoIds.Count do
+  begin
+    EndIdx := Min(StartIdx + CHUNK_SIZE - 1, PedidoIds.Count - 1);
+    IdsBuilder := TStringBuilder.Create;
+    try
+      for I := StartIdx to EndIdx do
+      begin
+        if I > StartIdx then
+          IdsBuilder.Append(',');
+        IdsBuilder.Append(PedidoIds[I]);
+      end;
+
+      QueryPag.Clear;
+      QueryPag.Add(
+        'SELECT PP_CODIGO, PP_PED, PP_TIPO_PGM, PP_VALOR, PP_TROCO ' +
+        'FROM PED_PAGAMENTOS ' +
+        'WHERE PP_PED IN (' + IdsBuilder.ToString + ') ' +
+        'ORDER BY PP_PED, PP_CODIGO'
+      );
+      QueryPag.Open();
+      QueryPag.DataSet.First;
+      while not QueryPag.DataSet.Eof do
+      begin
+        PedId := QueryPag.DataSet.FieldByName('PP_PED').AsInteger;
+        if PagMap.TryGetValue(PedId, PagArr) then
+        begin
+          PagObj := TJSONObject.Create;
+          PagObj.AddPair('codigo', TJSONNumber.Create(QueryPag.DataSet.FieldByName('PP_CODIGO').AsInteger));
+          PagObj.AddPair('ped', TJSONNumber.Create(PedId));
+          PagObj.AddPair('tipo_pgm', TJSONNumber.Create(QueryPag.DataSet.FieldByName('PP_TIPO_PGM').AsInteger));
+          PagObj.AddPair('valor', TJSONNumber.Create(QueryPag.DataSet.FieldByName('PP_VALOR').AsFloat));
+          PagObj.AddPair('troco', TJSONNumber.Create(QueryPag.DataSet.FieldByName('PP_TROCO').AsFloat));
+          PagArr.AddElement(PagObj);
+        end;
+        QueryPag.DataSet.Next;
+      end;
+    finally
+      IdsBuilder.Free;
+    end;
+    StartIdx := EndIdx + 1;
+  end;
+end;
+
+class procedure TPedidosController.CarregarAdicionaisEmLote(const ItemIds: TList<Integer>; const ItemMap: TDictionary<Integer, TJSONObject>);
+const
+  CHUNK_SIZE = 500;
+var
+  StartIdx, EndIdx, I, PeId, CodAdi: Integer;
+  IdsBuilder: TStringBuilder;
+  QueryAdi: iQuery;
+  ItemObj, AdiObj, AdicionalNestedObj: TJSONObject;
+  AdicionaisVal: TJSONValue;
+  AdicionaisArray: TJSONArray;
+  AdiNomeStr: string;
+begin
+  if (ItemIds = nil) or (ItemIds.Count = 0) or (ItemMap = nil) then
+    Exit;
+
+  QueryAdi := TDatabase.Query;
+  StartIdx := 0;
+  while StartIdx < ItemIds.Count do
+  begin
+    EndIdx := Min(StartIdx + CHUNK_SIZE - 1, ItemIds.Count - 1);
+    IdsBuilder := TStringBuilder.Create;
+    try
+      for I := StartIdx to EndIdx do
+      begin
+        if I > StartIdx then
+          IdsBuilder.Append(',');
+        IdsBuilder.Append(ItemIds[I]);
+      end;
+
+      QueryAdi.Clear;
+      QueryAdi.Add(
+        'SELECT PEA.PEA_CODIGO, PEA.PEA_PE, PEA.PEA_ADI, PEA.PEA_NOME, ' +
+        '       PEA.PEA_QUANTIDADE, PEA.PEA_VALOR, ' +
+        '       A.ADI_NOME, A.ADI_VALOR ' +
+        'FROM PED_EST_ADICIONAIS PEA ' +
+        'LEFT JOIN ADICIONAIS A ON A.ADI_CODIGO = PEA.PEA_ADI ' +
+        'WHERE PEA.PEA_PE IN (' + IdsBuilder.ToString + ') ' +
+        'ORDER BY PEA.PEA_PE, PEA.PEA_CODIGO'
+      );
+      QueryAdi.Open();
+      QueryAdi.DataSet.First;
+      while not QueryAdi.DataSet.Eof do
+      begin
+        PeId := QueryAdi.DataSet.FieldByName('PEA_PE').AsInteger;
+        if ItemMap.TryGetValue(PeId, ItemObj) then
+        begin
+          AdicionaisVal := ItemObj.GetValue('adicionais');
+          if AdicionaisVal is TJSONArray then
+            AdicionaisArray := TJSONArray(AdicionaisVal)
+          else
+          begin
+            AdicionaisArray := TJSONArray.Create;
+            ItemObj.AddPair('adicionais', AdicionaisArray);
+          end;
+
+          CodAdi := QueryAdi.DataSet.FieldByName('PEA_ADI').AsInteger;
+          AdiNomeStr := QueryAdi.DataSet.FieldByName('PEA_NOME').AsString.Trim;
+          if AdiNomeStr.IsEmpty and (not QueryAdi.DataSet.FieldByName('ADI_NOME').IsNull) then
+            AdiNomeStr := QueryAdi.DataSet.FieldByName('ADI_NOME').AsString.Trim;
+
+          AdiObj := TJSONObject.Create;
+          AdiObj.AddPair('codigo', TJSONNumber.Create(QueryAdi.DataSet.FieldByName('PEA_CODIGO').AsInteger));
+          AdiObj.AddPair('codPedEst', TJSONNumber.Create(PeId));
+          AdiObj.AddPair('codAdi', TJSONNumber.Create(CodAdi));
+          AdiObj.AddPair('nome', AdiNomeStr);
+          AdiObj.AddPair('quantidade', TJSONNumber.Create(QueryAdi.DataSet.FieldByName('PEA_QUANTIDADE').AsFloat));
+          AdiObj.AddPair('valor', TJSONNumber.Create(QueryAdi.DataSet.FieldByName('PEA_VALOR').AsFloat));
+
+          if not QueryAdi.DataSet.FieldByName('ADI_NOME').IsNull then
+          begin
+            AdicionalNestedObj := TJSONObject.Create;
+            AdicionalNestedObj.AddPair('codigo', TJSONNumber.Create(CodAdi));
+            AdicionalNestedObj.AddPair('nome', QueryAdi.DataSet.FieldByName('ADI_NOME').AsString.Trim);
+            AdicionalNestedObj.AddPair('valor', TJSONNumber.Create(QueryAdi.DataSet.FieldByName('ADI_VALOR').AsFloat));
+            AdiObj.AddPair('adicional', AdicionalNestedObj);
+          end;
+
+          AdicionaisArray.AddElement(AdiObj);
+        end;
+        QueryAdi.DataSet.Next;
+      end;
+    finally
+      IdsBuilder.Free;
+    end;
+    StartIdx := EndIdx + 1;
+  end;
+end;
+
 class procedure TPedidosController.Delete(Req: THorseRequest; Res: THorseResponse; Next: TProc);
 var
   id: Integer;
@@ -196,20 +344,20 @@ var
   Limite: Integer;
   Pagina: Integer;
   Pular: Integer;
-  ParamName, ParamValue, QueryParams: string;
-  aJson, ItensArray: TJSONArray;
+  ParamName, ParamValue, QueryParams, WhereClause: string;
+  aJson, ItensArray, PagArray: TJSONArray;
   PedidoJson, ItemObj: TJSONObject;
-  LastPedidoID, CurrentPedidoID: Integer;
-  AdicionaisArray: TJSONArray;
-  PedEstAdicionais: TPedEstAdicionais;
-  QueryAdi: iQuery;
+  LastPedidoID, CurrentPedidoID, PeCodigo: Integer;
   DataIni, DataFim: TDateTime;
   HasDataIni, HasDataFim: Boolean;
-  IncluirAbertos: Boolean;
+  IncluirAbertos, IncluirEmAberto, ApenasDelivery: Boolean;
   OrigemFiltro, OrigemVal, PagoVal: string;
   VlrPagoVal: Double;
   ValoresFiltro: TStringList;
   Idx: Integer;
+  PedidoIds, ItemIds: TList<Integer>;
+  PagMap: TDictionary<Integer, TJSONArray>;
+  ItemMap: TDictionary<Integer, TJSONObject>;
 begin
   TPdvSchemaService.GarantirEstrutura;
   Query := TDatabase.Query;
@@ -217,8 +365,10 @@ begin
   ValoresFiltro := TStringList.Create;
   SQL := TStringBuilder.Create;
   aJson := TJSONArray.Create;
-  PedEstAdicionais := TPedEstAdicionais.Create(TDatabase.Connection);
-  PedEstAdicionais.CriaTabela;
+  PedidoIds := TList<Integer>.Create;
+  ItemIds := TList<Integer>.Create;
+  PagMap := TDictionary<Integer, TJSONArray>.Create;
+  ItemMap := TDictionary<Integer, TJSONObject>.Create;
   PedidoJson := nil;
   ItensArray := nil;
   HasDataIni := False;
@@ -226,6 +376,8 @@ begin
   DataIni := 0;
   DataFim := 0;
   IncluirAbertos := False;
+  IncluirEmAberto := False;
+  ApenasDelivery := False;
   OrigemFiltro := '';
   try
     Limite := 10;
@@ -233,7 +385,9 @@ begin
 
     if Req.Query.ContainsKey('limit') then
       Limite := StrToIntDef(Req.Query.Items['limit'], 10)
-    else if Req.Query.ContainsKey('data_inicio') or Req.Query.ContainsKey('data_fim') or Req.Query.ContainsKey('origem') then
+    else if Req.Query.ContainsKey('data_inicio') or Req.Query.ContainsKey('data_fim') or
+            Req.Query.ContainsKey('origem') or Req.Query.ContainsKey('apenas_delivery') or
+            Req.Query.ContainsKey('incluir_em_aberto') then
       Limite := 0;
 
     if Req.Query.ContainsKey('page') then
@@ -241,13 +395,9 @@ begin
 
     if Pagina < 1 then
       Pagina := 1;
+    if Limite < 0 then
+      Limite := 0;
     Pular := (Pagina - 1) * Limite;
-
-    if Limite > 0 then
-      SQL.Append(Format('SELECT FIRST %d SKIP %d P.*, E.* FROM PEDIDOS P ', [Limite, Pular]))
-    else
-      SQL.Append('SELECT P.*, E.* FROM PEDIDOS P ');
-    SQL.Append('LEFT JOIN PED_EST E ON E.PE_PED = P.PED_CODIGO AND COALESCE(E.PE_ESTADO, ''A'') <> ''E'' ');
 
     for QueryParams in Req.Query.Dictionary.Keys do
     begin
@@ -260,20 +410,14 @@ begin
       if ParamName = 'DATA_INICIO' then
       begin
         if (not ParamValue.IsEmpty) and TPdvSchemaService.ParseIsoDate(ParamValue, DataIni) then
-        begin
           HasDataIni := True;
-          Filtros.Add('P.PED_DATA >= :DATA_INICIO');
-        end;
         Continue;
       end;
 
       if ParamName = 'DATA_FIM' then
       begin
         if (not ParamValue.IsEmpty) and TPdvSchemaService.ParseIsoDate(ParamValue, DataFim) then
-        begin
           HasDataFim := True;
-          Filtros.Add('P.PED_DATA <= :DATA_FIM');
-        end;
         Continue;
       end;
 
@@ -296,6 +440,18 @@ begin
         Continue;
       end;
 
+      if ParamName = 'INCLUIR_EM_ABERTO' then
+      begin
+        IncluirEmAberto := (ParamValue.Trim.ToLower = 'true') or (ParamValue.Trim = '1');
+        Continue;
+      end;
+
+      if ParamName = 'APENAS_DELIVERY' then
+      begin
+        ApenasDelivery := (ParamValue.Trim.ToLower = 'true') or (ParamValue.Trim = '1');
+        Continue;
+      end;
+
       if not TPdvSchemaService.IsAllowedColumn(
         ParamName,
         ['PED_CODIGO', 'PED_DATA', 'PED_CLI', 'PED_VALOR', 'PED_OBS', 'PED_TROCO',
@@ -313,13 +469,50 @@ begin
       end;
     end;
 
+    if IncluirEmAberto then
+    begin
+      if HasDataIni and HasDataFim then
+        Filtros.Add('((P.PED_DATA >= :DATA_INICIO AND P.PED_DATA <= :DATA_FIM) OR COALESCE(TRIM(P.PED_ESTADO), ''0'') IN (''0'', ''1'', ''2''))')
+      else if HasDataIni then
+        Filtros.Add('(P.PED_DATA >= :DATA_INICIO OR COALESCE(TRIM(P.PED_ESTADO), ''0'') IN (''0'', ''1'', ''2''))')
+      else if HasDataFim then
+        Filtros.Add('(P.PED_DATA <= :DATA_FIM OR COALESCE(TRIM(P.PED_ESTADO), ''0'') IN (''0'', ''1'', ''2''))');
+    end
+    else
+    begin
+      if HasDataIni then
+        Filtros.Add('P.PED_DATA >= :DATA_INICIO');
+      if HasDataFim then
+        Filtros.Add('P.PED_DATA <= :DATA_FIM');
+    end;
+
+    if ApenasDelivery then
+      Filtros.Add('(UPPER(COALESCE(TRIM(P.PED_ORIGEM), '''')) IN (''SITE'', ''PDV_DELIVERY'', '''') AND COALESCE(TRIM(P.PED_ESTADO), ''0'') <> ''4'')');
+
     if not IncluirAbertos then
       Filtros.Add('COALESCE(P.PED_STATUS_FICHA, '''') <> ''A''');
 
+    WhereClause := '';
     if Filtros.Count > 0 then
-      SQL.Append('WHERE ' + String.Join(' AND ', Filtros.ToStringArray) + ' ');
+      WhereClause := 'WHERE ' + String.Join(' AND ', Filtros.ToStringArray) + ' ';
 
-    SQL.Append('ORDER BY P.PED_CODIGO DESC, E.PE_CODIGO ASC');
+    if Limite > 0 then
+    begin
+      SQL.Append('SELECT P_PAG.*, E.* FROM (');
+      SQL.Append(Format('SELECT FIRST %d SKIP %d P.* FROM PEDIDOS P ', [Limite, Pular]));
+      SQL.Append(WhereClause);
+      SQL.Append('ORDER BY P.PED_CODIGO DESC');
+      SQL.Append(') P_PAG ');
+      SQL.Append('LEFT JOIN PED_EST E ON E.PE_PED = P_PAG.PED_CODIGO AND COALESCE(E.PE_ESTADO, ''A'') <> ''E'' ');
+      SQL.Append('ORDER BY P_PAG.PED_CODIGO DESC, E.PE_CODIGO ASC');
+    end
+    else
+    begin
+      SQL.Append('SELECT P.*, E.* FROM PEDIDOS P ');
+      SQL.Append('LEFT JOIN PED_EST E ON E.PE_PED = P.PED_CODIGO AND COALESCE(E.PE_ESTADO, ''A'') <> ''E'' ');
+      SQL.Append(WhereClause);
+      SQL.Append('ORDER BY P.PED_CODIGO DESC, E.PE_CODIGO ASC');
+    end;
 
     Query.Clear;
     Query.Add(SQL.ToString);
@@ -349,6 +542,7 @@ begin
         end;
         PedidoJson := TJSONObject.Create;
         ItensArray := TJSONArray.Create;
+        PagArray := TJSONArray.Create;
 
         OrigemVal := Query.Dataset.FieldByName('PED_ORIGEM').AsString.Trim;
         if OrigemVal.IsEmpty then
@@ -386,15 +580,22 @@ begin
         PedidoJson.AddPair('status_ficha', Query.Dataset.FieldByName('PED_STATUS_FICHA').AsString.Trim);
         PedidoJson.AddPair('desconto', TJSONNumber.Create(Query.Dataset.FieldByName('PED_DESCONTO').AsCurrency));
         PedidoJson.AddPair('pago', PagoVal);
-        PedidoJson.AddPair('pagamentos', BuscaPagamentosJson(CurrentPedidoID));
+        PedidoJson.AddPair('pagamentos', PagArray);
+
+        if not PagMap.ContainsKey(CurrentPedidoID) then
+        begin
+          PedidoIds.Add(CurrentPedidoID);
+          PagMap.Add(CurrentPedidoID, PagArray);
+        end;
 
         LastPedidoID := CurrentPedidoID;
       end;
 
       if not Query.Dataset.FieldByName('PE_CODIGO').IsNull then
       begin
+        PeCodigo := Query.Dataset.FieldByName('PE_CODIGO').AsInteger;
         ItemObj := TJSONObject.Create;
-        ItemObj.AddPair('codigo', TJSONNumber.Create(Query.Dataset.FieldByName('PE_CODIGO').AsInteger));
+        ItemObj.AddPair('codigo', TJSONNumber.Create(PeCodigo));
         ItemObj.AddPair('nome', Query.Dataset.FieldByName('PE_NOME').AsString);
         ItemObj.AddPair('quantidade', TJSONNumber.Create(Query.Dataset.FieldByName('PE_QUANTIDADE').AsFloat));
         ItemObj.AddPair('valor', TJSONNumber.Create(Query.Dataset.FieldByName('PE_VALOR').AsFloat));
@@ -406,21 +607,10 @@ begin
         ItemObj.AddPair('obs', Query.Dataset.FieldByName('PE_OBS').AsString);
         ItemObj.AddPair('hora', TJSONNumber.Create(Query.Dataset.FieldByName('PE_HORA').AsDateTime));
 
-        QueryAdi := TDatabase.Query;
-        QueryAdi.Add('SELECT PEA_CODIGO FROM PED_EST_ADICIONAIS WHERE PEA_PE = :CODIGO');
-        QueryAdi.AddParam('CODIGO', Query.Dataset.FieldByName('PE_CODIGO').AsInteger);
-        QueryAdi.Open();
-        if not QueryAdi.DataSet.IsEmpty then
+        if not ItemMap.ContainsKey(PeCodigo) then
         begin
-          AdicionaisArray := TJSONArray.Create;
-          QueryAdi.DataSet.First;
-          while not QueryAdi.DataSet.Eof do
-          begin
-            PedEstAdicionais.BuscaDadosTabela(QueryAdi.DataSet.FieldByName('PEA_CODIGO').AsInteger);
-            AdicionaisArray.AddElement(PedEstAdicionais.ToJsonObject);
-            QueryAdi.DataSet.Next;
-          end;
-          ItemObj.AddPair('adicionais', AdicionaisArray);
+          ItemIds.Add(PeCodigo);
+          ItemMap.Add(PeCodigo, ItemObj);
         end;
         ItensArray.Add(ItemObj);
       end;
@@ -434,12 +624,18 @@ begin
       aJson.Add(PedidoJson);
     end;
 
+    CarregarPagamentosEmLote(PedidoIds, PagMap);
+    CarregarAdicionaisEmLote(ItemIds, ItemMap);
+
     Res.Send<TJSONArray>(aJson);
   finally
+    ItemMap.Free;
+    PagMap.Free;
+    ItemIds.Free;
+    PedidoIds.Free;
     ValoresFiltro.Free;
     Filtros.Free;
     SQL.Free;
-    PedEstAdicionais.DisposeOf;
   end;
 end;
 
@@ -488,27 +684,28 @@ var
   SQL: TStringBuilder;
   aJson, ItensArray: TJSONArray;
   PedidoJson, ItemObj: TJSONObject;
-  LastPedidoID, CurrentPedidoID: Integer;
+  LastPedidoID, CurrentPedidoID, PeCodigo: Integer;
   idCliente: Integer;
-  AdicionaisArray: TJSONArray;
-  PedEstAdicionais: TPedEstAdicionais;
-  QueryAdi: iQuery;
+  ItemIds: TList<Integer>;
+  ItemMap: TDictionary<Integer, TJSONObject>;
 begin
   TPdvSchemaService.GarantirEstrutura;
-  idCliente := Req.Params.Items['id'].ToInteger;
+  idCliente := StrToIntDef(Req.Params.Items['id'], 0);
   Query := TDatabase.Query;
   SQL := TStringBuilder.Create;
   aJson := TJSONArray.Create;
-  PedEstAdicionais := TPedEstAdicionais.Create(TDatabase.Connection);
-  PedEstAdicionais.CriaTabela;
+  ItemIds := TList<Integer>.Create;
+  ItemMap := TDictionary<Integer, TJSONObject>.Create;
   PedidoJson := nil;
   ItensArray := nil;
   try
     SQL.Append('SELECT P.*, E.* FROM PEDIDOS P ');
     SQL.Append('LEFT JOIN PED_EST E ON E.PE_PED = P.PED_CODIGO AND COALESCE(E.PE_ESTADO, ''A'') <> ''E'' ');
-    SQL.Append('WHERE P.PED_CLI = ' + idCliente.ToString + ' ');
+    SQL.Append('WHERE P.PED_CLI = :CLI_ID ');
     SQL.Append('ORDER BY P.PED_CODIGO DESC, E.PE_CODIGO ASC');
+    Query.Clear;
     Query.Add(SQL.ToString);
+    Query.AddParam('CLI_ID', idCliente);
     Query.Open;
 
     LastPedidoID := -1;
@@ -550,8 +747,9 @@ begin
 
       if not Query.Dataset.FieldByName('PE_CODIGO').IsNull then
       begin
+        PeCodigo := Query.Dataset.FieldByName('PE_CODIGO').AsInteger;
         ItemObj := TJSONObject.Create;
-        ItemObj.AddPair('codigo', TJSONNumber.Create(Query.Dataset.FieldByName('PE_CODIGO').AsInteger));
+        ItemObj.AddPair('codigo', TJSONNumber.Create(PeCodigo));
         ItemObj.AddPair('nome', Query.Dataset.FieldByName('PE_NOME').AsString);
         ItemObj.AddPair('quantidade', TJSONNumber.Create(Query.Dataset.FieldByName('PE_QUANTIDADE').AsFloat));
         ItemObj.AddPair('valor', TJSONNumber.Create(Query.Dataset.FieldByName('PE_VALOR').AsFloat));
@@ -562,21 +760,11 @@ begin
         ItemObj.AddPair('estado', Query.Dataset.FieldByName('PE_ESTADO').AsString);
         ItemObj.AddPair('obs', Query.Dataset.FieldByName('PE_OBS').AsString);
         ItemObj.AddPair('hora', TJSONNumber.Create(Query.Dataset.FieldByName('PE_HORA').AsDateTime));
-        QueryAdi := TDatabase.Query;
-        QueryAdi.Add('SELECT PEA_CODIGO FROM PED_EST_ADICIONAIS WHERE PEA_PE = :CODIGO');
-        QueryAdi.AddParam('CODIGO', Query.Dataset.FieldByName('PE_CODIGO').AsInteger);
-        QueryAdi.Open();
-        if not QueryAdi.DataSet.IsEmpty then
+
+        if not ItemMap.ContainsKey(PeCodigo) then
         begin
-          AdicionaisArray := TJSONArray.Create;
-          QueryAdi.DataSet.First;
-          while not QueryAdi.DataSet.Eof do
-          begin
-            PedEstAdicionais.BuscaDadosTabela(QueryAdi.DataSet.FieldByName('PEA_CODIGO').AsInteger);
-            AdicionaisArray.AddElement(PedEstAdicionais.ToJsonObject);
-            QueryAdi.DataSet.Next;
-          end;
-          ItemObj.AddPair('adicionais', AdicionaisArray);
+          ItemIds.Add(PeCodigo);
+          ItemMap.Add(PeCodigo, ItemObj);
         end;
         ItensArray.Add(ItemObj);
       end;
@@ -590,10 +778,13 @@ begin
       aJson.Add(PedidoJson);
     end;
 
+    CarregarAdicionaisEmLote(ItemIds, ItemMap);
+
     Res.Send<TJSONArray>(aJson);
   finally
+    ItemMap.Free;
+    ItemIds.Free;
     SQL.Free;
-    PedEstAdicionais.DisposeOf;
   end;
 end;
 

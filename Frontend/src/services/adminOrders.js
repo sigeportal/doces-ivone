@@ -274,9 +274,12 @@ export const AdminOrdersService = {
   async fetchOrders(filters = {}) {
     const params = new URLSearchParams();
     params.set('limit', filters.limit !== undefined ? String(filters.limit) : '0');
+    if (filters.page !== undefined) params.set('page', String(filters.page));
     if (filters.data_inicio) params.set('data_inicio', filters.data_inicio);
     if (filters.data_fim) params.set('data_fim', filters.data_fim);
     if (filters.origem && filters.origem !== 'ALL') params.set('origem', filters.origem);
+    if (filters.incluir_em_aberto) params.set('incluir_em_aberto', '1');
+    if (filters.apenas_delivery) params.set('apenas_delivery', '1');
 
     const qs = params.toString();
     const data = await adminRequest(`/pedidos${qs ? `?${qs}` : ''}`, { method: 'GET' });
