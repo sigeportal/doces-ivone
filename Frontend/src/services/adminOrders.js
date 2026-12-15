@@ -340,25 +340,24 @@ export const AdminOrdersService = {
   async sendMotoboyNotification(pedido, motoboyPhone) {
     const message = formatMotoboyMessage(pedido);
 
-    if (motoboyPhone) {
+    if (motoboyPhone && pedido?.codigo) {
       const cleanPhone = String(motoboyPhone).replace(/\D/g, '');
       const fullPhone = cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`;
 
       try {
-        await fetch('https://api-chat.portalsoft.net.br/api/messages/send', {
+        await adminRequest(`/pedidos/${pedido.codigo}/notificar-motoboy`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer portal3694',
-          },
           body: JSON.stringify({
-            number: fullPhone,
-            body: message,
+            telefone: fullPhone,
+            mensagem: message,
           }),
         });
         return { success: true, method: 'api' };
       } catch (err) {
-        console.warn('Falha na API direta do WhatsApp, abrindo fallback link:', err);
+        if (err?.message?.includes('Sessão expirada')) {
+          throw err;
+        }
+        console.warn('Falha na API do backend para WhatsApp, abrindo fallback link:', err);
         const waUrl = `https://wa.me/${fullPhone}?text=${encodeURIComponent(message)}`;
         window.open(waUrl, '_blank');
         return { success: true, method: 'link' };

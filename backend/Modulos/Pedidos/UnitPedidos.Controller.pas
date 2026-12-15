@@ -32,6 +32,7 @@ type
     class procedure Post(Req: THorseRequest; Res: THorseResponse; Next: TProc);
     class procedure Put(Req: THorseRequest; Res: THorseResponse; Next: TProc);
     class procedure Cancelar(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+    class procedure NotificarMotoboy(Req: THorseRequest; Res: THorseResponse; Next: TProc);
     class procedure Delete(Req: THorseRequest; Res: THorseResponse; Next: TProc);
     class procedure GetForIDCliente(Req: THorseRequest; Res: THorseResponse; Next: TProc);
   end;
@@ -48,7 +49,9 @@ uses
   UnitTabela.Helpers,
   UnitConstants,
   UnitValidaTokenJWT.Middleware,
-  UnitPdvSchema.Service;
+  UnitPdvSchema.Service,
+  System.Net.HttpClient,
+  System.Net.URLClient;
 
 class function TPedidosController.ParseJsonObjectSafe(const Body: string): TJSONObject;
 var
@@ -1090,6 +1093,151 @@ begin
   Res.Send<TJSONObject>(ResObj).Status(THTTPStatus.OK);
 end;
 
+class procedure TPedidosController.NotificarMotoboy(Req: THorseRequest; Res: THorseResponse; Next: TProc);
+var
+  Id, I: Integer;
+  Query: iQuery;
+  BodyObj, PayloadObj, ResObj: TJSONObject;
+  Telefone, Mensagem, CleanPhone, FullPhone: string;
+  ApiToken, ApiUrl: string;
+  HttpClient: THTTPClient;
+  ReqStream: TStringStream;
+  Headers: TNetHeaders;
+  HttpResp: IHTTPResponse;
+begin
+  if not IsAdminSession(Req) then
+  begin
+    Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Acesso restrito a administradores')).Status(THTTPStatus.Forbidden);
+    Exit;
+  end;
+
+  Id := StrToIntDef(Req.Params.Items['id'], 0);
+  if Id <= 0 then
+  begin
+    Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Codigo do pedido invalido')).Status(THTTPStatus.BadRequest);
+    Exit;
+  end;
+
+  Query := TDatabase.Query;
+  Query.Add('SELECT PED_CODIGO FROM PEDIDOS WHERE PED_CODIGO = :ID');
+  Query.AddParam('ID', Id);
+  Query.Open;
+  if Query.Dataset.IsEmpty then
+  begin
+    Res.Send<TJSONObject>(TJSONObject.Create.AddPair('error', 'Pedido nao encontrado')).Status(THTTPStatus.NotFound);
+    Exit;
+  end;
+
+  BodyObj := ParseJsonObjectSafe(Req.Body);
+  try
+    Telefone := GetJsonStr(BodyObj, 'telefone', 'number', '').Trim;
+    Mensagem := GetJsonStr(BodyObj, 'mensagem', 'body', '').Trim;
+  finally
+    BodyObj.Free;
+  end;
+
+  if Mensagem.IsEmpty then
+  begin
+    ResObj := TJSONObject.Create;
+    ResObj.AddPair('error', 'Mensagem nao informada');
+    ResObj.AddPair('fallback', TJSONBool.Create(False));
+    Res.Send<TJSONObject>(ResObj).Status(THTTPStatus.BadRequest);
+    Exit;
+  end;
+
+  if Telefone.IsEmpty then
+  begin
+    Query := TDatabase.Query;
+    Query.Add('SELECT FIRST 1 ENT_TELEFONE FROM ENTREGADOR ORDER BY ENT_CODIGO');
+    Query.Open;
+    if not Query.Dataset.IsEmpty then
+      Telefone := Query.Dataset.FieldByName('ENT_TELEFONE').AsString.Trim;
+  end;
+
+  CleanPhone := '';
+  for I := 1 to Length(Telefone) do
+  begin
+    if CharInSet(Telefone[I], ['0'..'9']) then
+      CleanPhone := CleanPhone + Telefone[I];
+  end;
+
+  if Length(CleanPhone) < 10 then
+  begin
+    ResObj := TJSONObject.Create;
+    ResObj.AddPair('error', 'Telefone do entregador invalido ou nao informado');
+    ResObj.AddPair('fallback', TJSONBool.Create(True));
+    Res.Send<TJSONObject>(ResObj).Status(THTTPStatus.BadRequest);
+    Exit;
+  end;
+
+  if CleanPhone.StartsWith('55') then
+    FullPhone := CleanPhone
+  else
+    FullPhone := '55' + CleanPhone;
+
+  ApiToken := Trim(GetEnvironmentVariable('WHATSAPP_API_TOKEN'));
+  ApiUrl := Trim(GetEnvironmentVariable('WHATSAPP_API_URL'));
+  if ApiUrl.IsEmpty then
+    ApiUrl := 'https://api-chat.portalsoft.net.br/api/messages/send';
+
+  if ApiToken.IsEmpty then
+  begin
+    ResObj := TJSONObject.Create;
+    ResObj.AddPair('error', 'Integracao WhatsApp nao configurada no servidor');
+    ResObj.AddPair('fallback', TJSONBool.Create(True));
+    Res.Send<TJSONObject>(ResObj).Status(THTTPStatus.ServiceUnavailable);
+    Exit;
+  end;
+
+  PayloadObj := TJSONObject.Create;
+  ReqStream := nil;
+  HttpClient := THTTPClient.Create;
+  try
+    PayloadObj.AddPair('number', FullPhone);
+    PayloadObj.AddPair('body', Mensagem);
+    ReqStream := TStringStream.Create(PayloadObj.ToJSON, TEncoding.UTF8);
+    HttpClient.ConnectionTimeout := 5000;
+    HttpClient.ResponseTimeout := 10000;
+    SetLength(Headers, 2);
+    Headers[0] := TNameValuePair.Create('Content-Type', 'application/json');
+    Headers[1] := TNameValuePair.Create('Authorization', 'Bearer ' + ApiToken);
+
+    try
+      HttpResp := HttpClient.Post(ApiUrl, ReqStream, nil, Headers);
+    except
+      on E: Exception do
+      begin
+        ResObj := TJSONObject.Create;
+        ResObj.AddPair('error', E.Message);
+        ResObj.AddPair('fallback', TJSONBool.Create(True));
+        Res.Send<TJSONObject>(ResObj).Status(THTTPStatus.BadGateway);
+        Exit;
+      end;
+    end;
+
+    if (HttpResp.StatusCode >= 200) and (HttpResp.StatusCode < 300) then
+    begin
+      ResObj := TJSONObject.Create;
+      ResObj.AddPair('success', TJSONBool.Create(True));
+      ResObj.AddPair('method', 'api');
+      ResObj.AddPair('status', TJSONNumber.Create(HttpResp.StatusCode));
+      Res.Send<TJSONObject>(ResObj).Status(THTTPStatus.OK);
+    end
+    else
+    begin
+      ResObj := TJSONObject.Create;
+      ResObj.AddPair('error', 'Gateway WhatsApp retornou erro');
+      ResObj.AddPair('status', TJSONNumber.Create(HttpResp.StatusCode));
+      ResObj.AddPair('fallback', TJSONBool.Create(True));
+      Res.Send<TJSONObject>(ResObj).Status(THTTPStatus.BadGateway);
+    end;
+  finally
+    HttpClient.Free;
+    ReqStream.Free;
+    PayloadObj.Free;
+  end;
+end;
+
 class procedure TPedidosController.Router;
 begin
   THorse
@@ -1104,6 +1252,11 @@ begin
       .Prefix('/v1')
       .Route('/pedidos/:id/cancelar')
         .Put(Cancelar)
+      .&End
+    .Group
+      .Prefix('/v1')
+      .Route('/pedidos/:id/notificar-motoboy')
+        .Post(NotificarMotoboy)
       .&End
     .Group
       .Prefix('/v1')
