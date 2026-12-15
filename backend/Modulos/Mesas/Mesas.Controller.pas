@@ -9,18 +9,21 @@ uses
   SysUtils,
   System.Json,
   System.Math,
+  System.SyncObjs,
   DB,
   UnitConnection.Model.Interfaces;
 
 type
   TMesasController = class
   private
+    class var FMesaLock: TCriticalSection;
     class function ParseJsonObj(const ABody: string): TJSONObject;
     class function GetJsonStr(Obj: TJSONObject; const Key1, Key2: string; const DefaultVal: string = ''): string;
     class function GetJsonFloat(Obj: TJSONObject; const Key1, Key2: string; const DefaultVal: Double = 0): Double;
     class function GetJsonInt(Obj: TJSONObject; const Key1, Key2: string; const DefaultVal: Integer = 0): Integer;
     class function GetJsonArr(Obj: TJSONObject; const Key1, Key2: string): TJSONArray;
     class function MesaExiste(CodMesa: Integer; out NomeMesa: string): Boolean;
+    class function TravarMesaTx(const AQuery: iQuery; CodMesa: Integer): Boolean;
     class function ObterContaAbertaIdTx(const AQuery: iQuery; CodMesa: Integer): Integer;
     class function ObterContaAbertaId(CodMesa: Integer): Integer;
     class function RecalcularContaMesaTx(const AQuery: iQuery; CodPedido: Integer; out QtdItensAtivos: Integer): Double;
@@ -133,6 +136,15 @@ begin
   Result := not Query.DataSet.IsEmpty;
   if Result then
     NomeMesa := Query.DataSet.FieldByName('MES_NOME').AsString;
+end;
+
+class function TMesasController.TravarMesaTx(const AQuery: iQuery; CodMesa: Integer): Boolean;
+begin
+  AQuery.Clear;
+  AQuery.Add('SELECT MES_CODIGO FROM MESAS WHERE MES_CODIGO = :MESA WITH LOCK');
+  AQuery.AddParam('MESA', CodMesa);
+  AQuery.Open;
+  Result := not AQuery.DataSet.IsEmpty;
 end;
 
 class function TMesasController.ObterContaAbertaIdTx(const AQuery: iQuery; CodMesa: Integer): Integer;
@@ -308,7 +320,10 @@ begin
   Query.Add('  P.PED_CODIGO, P.PED_VALOR, P.PED_HORA, P.PED_CLI_NOME,');
   Query.Add('  (SELECT COUNT(*) FROM PED_EST E WHERE E.PE_PED = P.PED_CODIGO AND COALESCE(E.PE_ESTADO, ''A'') <> ''E'') AS QTD_ITENS');
   Query.Add('FROM MESAS M');
-  Query.Add('LEFT JOIN PEDIDOS P ON P.PED_MESA = M.MES_CODIGO AND P.PED_STATUS_FICHA = ''A''');
+  Query.Add('LEFT JOIN PEDIDOS P ON P.PED_CODIGO = (');
+  Query.Add('  SELECT MAX(P2.PED_CODIGO) FROM PEDIDOS P2');
+  Query.Add('  WHERE P2.PED_MESA = M.MES_CODIGO AND P2.PED_STATUS_FICHA = ''A''');
+  Query.Add(')');
   Query.Add('ORDER BY M.MES_CODIGO');
   Query.Open;
 
@@ -355,7 +370,10 @@ begin
   Query.Clear;
   Query.Add('SELECT M.MES_CODIGO, M.MES_NOME, M.MES_ESTADO, P.PED_CODIGO, P.PED_VALOR');
   Query.Add('FROM MESAS M');
-  Query.Add('LEFT JOIN PEDIDOS P ON P.PED_MESA = M.MES_CODIGO AND P.PED_STATUS_FICHA = ''A''');
+  Query.Add('LEFT JOIN PEDIDOS P ON P.PED_CODIGO = (');
+  Query.Add('  SELECT MAX(P2.PED_CODIGO) FROM PEDIDOS P2');
+  Query.Add('  WHERE P2.PED_MESA = M.MES_CODIGO AND P2.PED_STATUS_FICHA = ''A''');
+  Query.Add(')');
   Query.Add('WHERE M.MES_CODIGO = :CODIGO');
   Query.AddParam('CODIGO', CodMesa);
   Query.Open;
@@ -459,28 +477,43 @@ end;
 class procedure TMesasController.DeletarMesa(Req: THorseRequest; Res: THorseResponse; Next: TProc);
 var
   CodMesa: Integer;
-  NomeAtual: string;
-  Query: iQuery;
+  TxQuery: iQuery;
 begin
   TPdvSchemaService.GarantirEstrutura;
   CodMesa := Req.Params.Items['codigo'].ToInteger();
-  if not MesaExiste(CodMesa, NomeAtual) then
-  begin
-    Res.Send(TJSONObject.Create.AddPair('error', 'Mesa nao encontrada')).Status(THTTPStatus.NotFound);
-    Exit;
-  end;
 
-  if ObterContaAbertaId(CodMesa) > 0 then
-  begin
-    Res.Send(TJSONObject.Create.AddPair('error', 'Nao e possivel excluir uma mesa ocupada.')).Status(THTTPStatus.BadRequest);
-    Exit;
-  end;
+  FMesaLock.Enter;
+  try
+    TxQuery := TDatabase.Query;
+    TPdvSchemaService.BeginTx(TxQuery);
+    try
+      if not TravarMesaTx(TxQuery, CodMesa) then
+      begin
+        TPdvSchemaService.RollbackTx(TxQuery);
+        Res.Send(TJSONObject.Create.AddPair('error', 'Mesa nao encontrada')).Status(THTTPStatus.NotFound);
+        Exit;
+      end;
 
-  Query := TDatabase.Query;
-  Query.Clear;
-  Query.Add('DELETE FROM MESAS WHERE MES_CODIGO = :CODIGO');
-  Query.AddParam('CODIGO', CodMesa);
-  Query.ExecSQL;
+      if ObterContaAbertaIdTx(TxQuery, CodMesa) > 0 then
+      begin
+        TPdvSchemaService.RollbackTx(TxQuery);
+        Res.Send(TJSONObject.Create.AddPair('error', 'Nao e possivel excluir uma mesa ocupada.')).Status(THTTPStatus.BadRequest);
+        Exit;
+      end;
+
+      TxQuery.Clear;
+      TxQuery.Add('DELETE FROM MESAS WHERE MES_CODIGO = :CODIGO');
+      TxQuery.AddParam('CODIGO', CodMesa);
+      TxQuery.ExecSQL;
+
+      TPdvSchemaService.CommitTx(TxQuery);
+    except
+      TPdvSchemaService.RollbackTx(TxQuery);
+      raise;
+    end;
+  finally
+    FMesaLock.Leave;
+  end;
 
   Res.Send('').Status(THTTPStatus.NoContent);
 end;
@@ -547,10 +580,20 @@ begin
     ObsPed := GetJsonStr(BodyObj, 'obs', 'Obs', '').Trim;
 
     LancadosArr := TJSONArray.Create;
-    TxQuery := TDatabase.Query;
-    TPdvSchemaService.BeginTx(TxQuery);
+    FMesaLock.Enter;
     try
-      CodPedido := ObterContaAbertaIdTx(TxQuery, CodMesa);
+      TxQuery := TDatabase.Query;
+      TPdvSchemaService.BeginTx(TxQuery);
+      try
+        if not TravarMesaTx(TxQuery, CodMesa) then
+        begin
+          TPdvSchemaService.RollbackTx(TxQuery);
+          FreeAndNil(LancadosArr);
+          Res.Send(TJSONObject.Create.AddPair('error', 'Mesa nao encontrada')).Status(THTTPStatus.NotFound);
+          Exit;
+        end;
+
+        CodPedido := ObterContaAbertaIdTx(TxQuery, CodMesa);
       if CodPedido <= 0 then
       begin
         CodPedido := TPdvSchemaService.NextIdTx(TxQuery, 'PEDIDOS', 'PED_CODIGO');
@@ -678,6 +721,9 @@ begin
       LancadosArr.Free;
       raise;
     end;
+    finally
+      FMesaLock.Leave;
+    end;
 
     ResObj := TJSONObject.Create;
     ResObj.AddPair('aberta', TJSONBool.Create(True));
@@ -709,50 +755,62 @@ begin
     Exit;
   end;
 
-  TxQuery := TDatabase.Query;
-  TPdvSchemaService.BeginTx(TxQuery);
+  FMesaLock.Enter;
   try
-    CodPedido := ObterContaAbertaIdTx(TxQuery, CodMesa);
-    if CodPedido <= 0 then
-    begin
+    TxQuery := TDatabase.Query;
+    TPdvSchemaService.BeginTx(TxQuery);
+    try
+      if not TravarMesaTx(TxQuery, CodMesa) then
+      begin
+        TPdvSchemaService.RollbackTx(TxQuery);
+        Res.Send(TJSONObject.Create.AddPair('error', 'Mesa nao encontrada')).Status(THTTPStatus.NotFound);
+        Exit;
+      end;
+
+      CodPedido := ObterContaAbertaIdTx(TxQuery, CodMesa);
+      if CodPedido <= 0 then
+      begin
+        TPdvSchemaService.RollbackTx(TxQuery);
+        Res.Send(TJSONObject.Create.AddPair('error', 'Mesa nao possui conta aberta')).Status(THTTPStatus.BadRequest);
+        Exit;
+      end;
+
+      TxQuery.Clear;
+      TxQuery.Add('UPDATE PED_EST SET PE_ESTADO = ''E'' WHERE PE_CODIGO = :ITEM AND PE_PED = :PED');
+      TxQuery.AddParam('ITEM', CodItem);
+      TxQuery.AddParam('PED', CodPedido);
+      TxQuery.ExecSQL;
+
+      NovoTotal := RecalcularContaMesaTx(TxQuery, CodPedido, QtdAtivos);
+
+      if QtdAtivos <= 0 then
+      begin
+        TxQuery.Clear;
+        TxQuery.Add('UPDATE PEDIDOS SET PED_VALOR = 0, PED_STATUS_FICHA = ''E'', PED_ESTADO = ''4'' WHERE PED_CODIGO = :PED');
+        TxQuery.AddParam('PED', CodPedido);
+        TxQuery.ExecSQL;
+
+        TxQuery.Clear;
+        TxQuery.Add('UPDATE MESAS SET MES_ESTADO = ''A'' WHERE MES_CODIGO = :MESA');
+        TxQuery.AddParam('MESA', CodMesa);
+        TxQuery.ExecSQL;
+      end
+      else
+      begin
+        TxQuery.Clear;
+        TxQuery.Add('UPDATE PEDIDOS SET PED_VALOR = :VALOR WHERE PED_CODIGO = :PED');
+        TxQuery.AddParam('VALOR', NovoTotal);
+        TxQuery.AddParam('PED', CodPedido);
+        TxQuery.ExecSQL;
+      end;
+
+      TPdvSchemaService.CommitTx(TxQuery);
+    except
       TPdvSchemaService.RollbackTx(TxQuery);
-      Res.Send(TJSONObject.Create.AddPair('error', 'Mesa nao possui conta aberta')).Status(THTTPStatus.BadRequest);
-      Exit;
+      raise;
     end;
-
-    TxQuery.Clear;
-    TxQuery.Add('UPDATE PED_EST SET PE_ESTADO = ''E'' WHERE PE_CODIGO = :ITEM AND PE_PED = :PED');
-    TxQuery.AddParam('ITEM', CodItem);
-    TxQuery.AddParam('PED', CodPedido);
-    TxQuery.ExecSQL;
-
-    NovoTotal := RecalcularContaMesaTx(TxQuery, CodPedido, QtdAtivos);
-
-    if QtdAtivos <= 0 then
-    begin
-      TxQuery.Clear;
-      TxQuery.Add('UPDATE PEDIDOS SET PED_VALOR = 0, PED_STATUS_FICHA = ''E'', PED_ESTADO = ''4'' WHERE PED_CODIGO = :PED');
-      TxQuery.AddParam('PED', CodPedido);
-      TxQuery.ExecSQL;
-
-      TxQuery.Clear;
-      TxQuery.Add('UPDATE MESAS SET MES_ESTADO = ''A'' WHERE MES_CODIGO = :MESA');
-      TxQuery.AddParam('MESA', CodMesa);
-      TxQuery.ExecSQL;
-    end
-    else
-    begin
-      TxQuery.Clear;
-      TxQuery.Add('UPDATE PEDIDOS SET PED_VALOR = :VALOR WHERE PED_CODIGO = :PED');
-      TxQuery.AddParam('VALOR', NovoTotal);
-      TxQuery.AddParam('PED', CodPedido);
-      TxQuery.ExecSQL;
-    end;
-
-    TPdvSchemaService.CommitTx(TxQuery);
-  except
-    TPdvSchemaService.RollbackTx(TxQuery);
-    raise;
+  finally
+    FMesaLock.Leave;
   end;
 
   ResObj := TJSONObject.Create;
@@ -799,10 +857,19 @@ begin
       Exit;
     end;
 
-    TxQuery := TDatabase.Query;
-    TPdvSchemaService.BeginTx(TxQuery);
+    FMesaLock.Enter;
     try
-      CodPedido := ObterContaAbertaIdTx(TxQuery, CodMesa);
+      TxQuery := TDatabase.Query;
+      TPdvSchemaService.BeginTx(TxQuery);
+      try
+        if not TravarMesaTx(TxQuery, CodMesa) then
+        begin
+          TPdvSchemaService.RollbackTx(TxQuery);
+          Res.Send(TJSONObject.Create.AddPair('error', 'Mesa nao encontrada')).Status(THTTPStatus.NotFound);
+          Exit;
+        end;
+
+        CodPedido := ObterContaAbertaIdTx(TxQuery, CodMesa);
       if CodPedido <= 0 then
       begin
         TPdvSchemaService.RollbackTx(TxQuery);
@@ -919,6 +986,9 @@ begin
       TPdvSchemaService.RollbackTx(TxQuery);
       raise;
     end;
+    finally
+      FMesaLock.Leave;
+    end;
 
     ResObj := MontarPedidoJson(CodPedido);
     Res.Send<TJSONObject>(ResObj).Status(THTTPStatus.OK);
@@ -996,5 +1066,11 @@ class procedure TMesasController.Registrar;
 begin
   Router;
 end;
+
+initialization
+  TMesasController.FMesaLock := TCriticalSection.Create;
+
+finalization
+  TMesasController.FMesaLock.Free;
 
 end.
