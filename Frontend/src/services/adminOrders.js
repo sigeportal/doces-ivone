@@ -274,9 +274,12 @@ export const AdminOrdersService = {
   async fetchOrders(filters = {}) {
     const params = new URLSearchParams();
     params.set('limit', filters.limit !== undefined ? String(filters.limit) : '0');
+    if (filters.page !== undefined) params.set('page', String(filters.page));
     if (filters.data_inicio) params.set('data_inicio', filters.data_inicio);
     if (filters.data_fim) params.set('data_fim', filters.data_fim);
     if (filters.origem && filters.origem !== 'ALL') params.set('origem', filters.origem);
+    if (filters.incluir_em_aberto) params.set('incluir_em_aberto', '1');
+    if (filters.apenas_delivery) params.set('apenas_delivery', '1');
 
     const qs = params.toString();
     const data = await adminRequest(`/pedidos${qs ? `?${qs}` : ''}`, { method: 'GET' });
@@ -340,25 +343,24 @@ export const AdminOrdersService = {
   async sendMotoboyNotification(pedido, motoboyPhone) {
     const message = formatMotoboyMessage(pedido);
 
-    if (motoboyPhone) {
+    if (motoboyPhone && pedido?.codigo) {
       const cleanPhone = String(motoboyPhone).replace(/\D/g, '');
       const fullPhone = cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`;
 
       try {
-        await fetch('https://api-chat.portalsoft.net.br/api/messages/send', {
+        await adminRequest(`/pedidos/${pedido.codigo}/notificar-motoboy`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer portal3694',
-          },
           body: JSON.stringify({
-            number: fullPhone,
-            body: message,
+            telefone: fullPhone,
+            mensagem: message,
           }),
         });
         return { success: true, method: 'api' };
       } catch (err) {
-        console.warn('Falha na API direta do WhatsApp, abrindo fallback link:', err);
+        if (err?.message?.includes('Sessão expirada')) {
+          throw err;
+        }
+        console.warn('Falha na API do backend para WhatsApp, abrindo fallback link:', err);
         const waUrl = `https://wa.me/${fullPhone}?text=${encodeURIComponent(message)}`;
         window.open(waUrl, '_blank');
         return { success: true, method: 'link' };

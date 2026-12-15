@@ -294,7 +294,8 @@ export default function Carrinho() {
 
     try {
       const orderItems = cart.map((item) => ({
-        product_id: item.id,
+        product_id: Number(item.originalProductId || item.productId || item.id),
+        subproduct_id: item.weightKg ? Number(item.weightOption?.id || item.id || 0) : 0,
         product_name: item.name,
         quantity: item.quantity,
         unit_price: item.finalPrice || item.price,

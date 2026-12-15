@@ -175,12 +175,26 @@ export default function AdminPedidos() {
     });
   }, []);
 
-  // Busca pedidos da API
+  // Busca pedidos da API filtrando no servidor conforme período do Kanban
   const loadOrders = useCallback(async (isSilent = false) => {
     if (!isSilent) setIsRefreshing(true);
 
     try {
-      const fetched = await AdminOrdersService.fetchOrders();
+      const serverFilters = {
+        apenas_delivery: true,
+        limit: 0,
+      };
+      if (periodFilter === 'TODAY') {
+        serverFilters.data_inicio = toLocalDateKey(new Date());
+        serverFilters.incluir_em_aberto = true;
+      } else if (periodFilter === '7DAYS') {
+        const d = new Date();
+        d.setDate(d.getDate() - 6);
+        serverFilters.data_inicio = toLocalDateKey(d);
+        serverFilters.incluir_em_aberto = true;
+      }
+
+      const fetched = await AdminOrdersService.fetchOrders(serverFilters);
       // Kanban exibe apenas pedidos de Delivery (Site e PDV Delivery) não cancelados
       const deliveryOrders = fetched.filter(
         (o) =>
@@ -217,7 +231,7 @@ export default function AdminPedidos() {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, [startAlarmLoop]);
+  }, [periodFilter, startAlarmLoop]);
 
   // Polling periódico a cada 12 segundos
   useEffect(() => {

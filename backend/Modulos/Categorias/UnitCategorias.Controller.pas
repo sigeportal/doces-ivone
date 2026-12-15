@@ -1,4 +1,4 @@
-unit UnitCategorias.Controller;
+﻿unit UnitCategorias.Controller;
 
 interface
 
@@ -34,7 +34,7 @@ uses
 	UnitTabela.Helpers,
 	UnitConstants,
 	UnitProdutos.Model,
-	System.Generics.Collections;
+	System.Generics.Collections, UnitPdvSchema.Service;
 
 class procedure TCategoriasController.Delete(Req: THorseRequest; Res: THorseResponse; Next: TProc);
 var
@@ -53,73 +53,73 @@ end;
 
 class procedure TCategoriasController.Get(Req: THorseRequest; Res: THorseResponse; Next: TProc);
 var
-	Categorias                        : TCategorias;
-	aJson                             : TJSONArray;
-	Query                             : iQuery;
-	Filtros                           : TStringList;
-	ParamName, ParamValue, QueryParams: string;
-	i                                 : Integer;
-	Total                             : Integer;
-	SQLBase                           : string;
-	WhereClause                       : string;
+  Categorias: TCategorias;
+  aJson: TJSONArray;
+  Query: iQuery;
+  Filtros, ValoresFiltro: TStringList;
+  ParamName, ParamValue, QueryParams: string;
+  Idx, Total: Integer;
+  SQLBase, WhereClause: string;
 begin
-	aJson      := TJSONArray.Create;
-	Query      := TDatabase.Query;
-	Categorias := TCategorias.Create(TDatabase.Connection);
+  aJson := TJSONArray.Create;
+  Query := TDatabase.Query;
+  Categorias := TCategorias.Create(TDatabase.Connection);
   Categorias.CriaTabela;
-	Filtros    := TStringList.Create;
-	try
-		// Monta SELECT com ou sem limite
-		if Req.Query.ContainsKey('total') then
-		begin
-			Total := Req.Query.Items['total'].ToInteger();
-			if Total > 0 then
-				SQLBase := Format('SELECT FIRST %d DISTINCT CAT_CODIGO FROM CATEGORIAS', [Total])
-			else
-				SQLBase := 'SELECT DISTINCT CAT_CODIGO FROM CATEGORIAS';
-		end
-		else
-			SQLBase := 'SELECT DISTINCT CAT_CODIGO FROM CATEGORIAS';
+  Filtros := TStringList.Create;
+  ValoresFiltro := TStringList.Create;
+  try
+    if Req.Query.ContainsKey('total') then
+    begin
+      Total := StrToIntDef(Req.Query.Items['total'], 0);
+      if Total > 0 then
+        SQLBase := Format('SELECT FIRST %d DISTINCT CAT_CODIGO FROM CATEGORIAS', [Total])
+      else
+        SQLBase := 'SELECT DISTINCT CAT_CODIGO FROM CATEGORIAS';
+    end
+    else
+      SQLBase := 'SELECT DISTINCT CAT_CODIGO FROM CATEGORIAS';
 
-		// Monta filtros din�micos
-		for QueryParams in Req.Query.Dictionary.Keys do
-		begin
-			ParamName  := QueryParams.ToUpper;
-			ParamValue := Req.Query.Items[ParamName].Replace('''', '');
+    for QueryParams in Req.Query.Dictionary.Keys do
+    begin
+      ParamName := Trim(QueryParams).ToUpper;
+      ParamValue := Trim(Req.Query.Items[QueryParams]);
+      if ParamName = 'TOTAL' then
+        Continue;
+      if not TPdvSchemaService.IsAllowedColumn(ParamName, ['CAT_CODIGO', 'CAT_NOME']) then
+        Continue;
+      if not ParamValue.IsEmpty then
+      begin
+        Idx := ValoresFiltro.Count;
+        ValoresFiltro.Add('%' + ParamValue + '%');
+        Filtros.Add(Format('%s LIKE :FLT_%d', [ParamName, Idx]));
+      end;
+    end;
 
-			// Ignora par�metros de controle como "total"
-			if ParamName = 'TOTAL' then
-				Continue;
+    Query.Add(SQLBase);
+    if Filtros.Count > 0 then
+    begin
+      WhereClause := 'WHERE ' + String.Join(' OR ', Filtros.ToStringArray);
+      Query.Add(WhereClause);
+    end;
+    Query.Add('ORDER BY CAT_CODIGO');
+    for Idx := 0 to ValoresFiltro.Count - 1 do
+      Query.AddParam('FLT_' + IntToStr(Idx), ValoresFiltro[Idx]);
+    Query.Open;
 
-			// Adiciona filtro com LIKE para texto
-			if not ParamValue.IsEmpty then
-				Filtros.Add(Format('%s LIKE %s', [ParamName, QuotedStr('%' + ParamValue + '%')]));
-		end;
+    Query.Dataset.First;
+    while not Query.Dataset.Eof do
+    begin
+      Categorias.BuscaDadosTabela(Query.Dataset.FieldByName('CAT_CODIGO').AsInteger);
+      aJson.Add(TJSONObject.ParseJSONValue(Categorias.ToJson) as TJSONObject);
+      Query.Dataset.Next;
+    end;
 
-		// Monta SQL final
-		Query.Add(SQLBase);
-		if Filtros.Count > 0 then
-		begin
-			WhereClause := 'WHERE ' + String.Join(' OR ', Filtros.ToStringArray);
-			Query.Add(WhereClause);
-		end;
-		Query.Add('ORDER BY CAT_CODIGO');
-		Query.Open;
-
-		// Monta JSON de retorno
-		Query.Dataset.First;
-		while not Query.Dataset.Eof do
-		begin
-			Categorias.BuscaDadosTabela(Query.Dataset.FieldByName('CAT_CODIGO').AsInteger);
-			aJson.Add(TJSONObject.ParseJSONValue(Categorias.ToJson) as TJSONObject);
-			Query.Dataset.Next;
-		end;
-
-		Res.Send<TJSONArray>(aJson);
-	finally
-		Filtros.Free;
-		Categorias.DisposeOf;
-	end;
+    Res.Send<TJSONArray>(aJson);
+  finally
+    ValoresFiltro.Free;
+    Filtros.Free;
+    Categorias.DisposeOf;
+  end;
 end;
 
 class procedure TCategoriasController.GetForID(Req: THorseRequest; Res: THorseResponse; Next: TProc);

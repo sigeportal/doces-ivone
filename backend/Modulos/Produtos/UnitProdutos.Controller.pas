@@ -1,4 +1,4 @@
-unit UnitProdutos.Controller;
+﻿unit UnitProdutos.Controller;
 
 interface
 uses
@@ -28,7 +28,7 @@ uses
   UnitDatabase,
   UnitFunctions,
   UnitProdutos.Model,
-  UnitTabela.Helpers, UnitConstants;
+  UnitTabela.Helpers, UnitConstants, UnitPdvSchema.Service;
 
 class procedure TProdutosController.Delete(Req: THorseRequest; Res: THorseResponse; Next: TProc);
 var Produtos: TProdutos;
@@ -49,56 +49,48 @@ var
   Produtos: TProdutos;
   aJson: TJSONArray;
   Query: iQuery;
-  Filtros: TStringList;
+  Filtros, ValoresFiltro: TStringList;
   ParamName, ParamValue, QueryParams: string;
-  i: Integer;
-  Limite: Integer;
-  Pagina: Integer;
-  Pular: Integer;
-  SQLBase: string;
-  WhereClause: string;
+  Idx, Limite, Pagina, Pular: Integer;
+  SQLBase, WhereClause: string;
 begin
   aJson := TJSONArray.Create;
   Query := TDatabase.Query;
   Produtos := TProdutos.Create(TDatabase.Connection);
   Filtros := TStringList.Create;
+  ValoresFiltro := TStringList.Create;
   try
-    // Obt�m par�metros de pagina��o (page e limit)
-    Limite := 10; // Valor padr�o
-    Pagina := 1;  // Valor padr�o (primeira p�gina)
-    
+    Limite := 10;
+    Pagina := 1;
     if Req.Query.ContainsKey('limit') then
-      Limite := Req.Query.Items['limit'].ToInteger();
+      Limite := StrToIntDef(Req.Query.Items['limit'], 10);
     if Req.Query.ContainsKey('page') then
-      Pagina := Req.Query.Items['page'].ToInteger();
-    
-    // Calcula o SKIP baseado na p�gina e limite
+      Pagina := StrToIntDef(Req.Query.Items['page'], 1);
     if Pagina < 1 then
       Pagina := 1;
     Pular := (Pagina - 1) * Limite;
-    
-    // Monta SELECT com pagina��o
+
     if Limite > 0 then
       SQLBase := Format('SELECT FIRST %d SKIP %d DISTINCT PRO_CODIGO FROM PRODUTOS', [Limite, Pular])
     else
       SQLBase := 'SELECT DISTINCT PRO_CODIGO FROM PRODUTOS';
 
-    // Monta filtros din�micos
     for QueryParams in Req.Query.Dictionary.Keys do
     begin
-    	ParamName := QueryParams.ToUpper;
-      ParamValue := Req.Query.Items[ParamName].Replace('''', '');
-
-      // Ignora par�metros de controle
+      ParamName := Trim(QueryParams).ToUpper;
+      ParamValue := Trim(Req.Query.Items[QueryParams]);
       if (ParamName = 'LIMIT') or (ParamName = 'PAGE') then
         Continue;
-
-      // Adiciona filtro com LIKE para texto
+      if not TPdvSchemaService.IsAllowedColumn(ParamName, ['PRO_CODIGO', 'PRO_NOME', 'PRO_VALOR', 'PRO_CAT', 'PRO_DESCRICAO', 'PRO_ESTADO']) then
+        Continue;
       if not ParamValue.IsEmpty then
-        Filtros.Add(Format('%s LIKE %s', [ParamName, QuotedStr('%' + ParamValue + '%')]));
+      begin
+        Idx := ValoresFiltro.Count;
+        ValoresFiltro.Add('%' + ParamValue + '%');
+        Filtros.Add(Format('%s LIKE :FLT_%d', [ParamName, Idx]));
+      end;
     end;
 
-    // Monta SQL final
     Query.Add(SQLBase);
     if Filtros.Count > 0 then
     begin
@@ -106,9 +98,10 @@ begin
       Query.Add(WhereClause);
     end;
     Query.Add('ORDER BY PRO_CODIGO');
+    for Idx := 0 to ValoresFiltro.Count - 1 do
+      Query.AddParam('FLT_' + IntToStr(Idx), ValoresFiltro[Idx]);
     Query.Open;
 
-    // Monta JSON de retorno
     Query.Dataset.First;
     while not Query.Dataset.Eof do
     begin
@@ -119,6 +112,7 @@ begin
 
     Res.Send<TJSONArray>(aJson);
   finally
+    ValoresFiltro.Free;
     Filtros.Free;
     Produtos.DisposeOf;
   end;
